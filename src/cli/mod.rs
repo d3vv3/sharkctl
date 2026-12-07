@@ -4,9 +4,12 @@ use clap_complete::Shell;
 
 use crate::{
     api::{Api, update_session},
+    protocol::Protocol,
+    servers::Filter,
     store::{Config, Paths, Session},
 };
 
+mod locations;
 mod login;
 mod logout;
 mod whoami;
@@ -174,6 +177,27 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Login { code } => with_ctx(|c| login::run(c, code)),
         Command::Logout => with_ctx(logout::run),
         Command::Whoami => with_ctx(whoami::run),
+        Command::Locations {
+            country,
+            city,
+            kind,
+            p2p,
+            protocol,
+            sort,
+            json,
+        } => {
+            let filter = Filter {
+                country,
+                city,
+                kind,
+                p2p,
+                protocol: protocol.map(|p| match p {
+                    ListProtocol::Wireguard => Protocol::WireGuard,
+                    ListProtocol::Openvpn => Protocol::OpenVpnUdp,
+                }),
+            };
+            locations::run(&filter, sort.unwrap_or(Sort::Name), json)
+        }
         _ => bail!("not implemented"),
     }
 }
