@@ -1,3 +1,6 @@
+pub mod account;
+pub mod auth;
+
 use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
 
 use reqwest::{

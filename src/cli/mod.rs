@@ -2,6 +2,19 @@ use anyhow::bail;
 use clap::{Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
+use crate::{
+    api::{Api, update_session},
+    store::{Config, Paths, Session},
+};
+
+mod login;
+mod logout;
+mod whoami;
+
+pub use login::login_flow;
+pub use logout::wipe_login;
+pub use whoami::render_whoami;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "mako",
@@ -120,6 +133,47 @@ pub enum ConnectProtocol {
     OpenvpnTcp,
 }
 
-pub fn run(_cli: Cli) -> anyhow::Result<()> {
-    bail!("not implemented")
+/// Everything a command needs: local state plus an API client that shares its tokens.
+pub struct Ctx {
+    pub paths: Paths,
+    pub config: Config,
+    pub session: Session,
+    pub api: Api,
+}
+
+impl Ctx {
+    pub fn load() -> anyhow::Result<Ctx> {
+        let paths = Paths::discover()?;
+        let config = Config::load(&paths)?;
+        let session = Session::load(&paths)?;
+        let api = Api::new(&config.api_base_url, session.tokens.clone())?;
+        Ok(Ctx {
+            paths,
+            config,
+            session,
+            api,
+        })
+    }
+
+    pub fn save(&mut self) -> anyhow::Result<()> {
+        update_session(&self.api, &mut self.session);
+        self.session.save(&self.paths)
+    }
+}
+
+/// Runs `f`, then saves the session even when `f` failed (tokens may have been renewed).
+fn with_ctx(f: impl FnOnce(&mut Ctx) -> anyhow::Result<()>) -> anyhow::Result<()> {
+    let mut ctx = Ctx::load()?;
+    let result = f(&mut ctx);
+    let saved = ctx.save();
+    result.and(saved)
+}
+
+pub fn run(cli: Cli) -> anyhow::Result<()> {
+    match cli.command {
+        Command::Login { code } => with_ctx(|c| login::run(c, code)),
+        Command::Logout => with_ctx(logout::run),
+        Command::Whoami => with_ctx(whoami::run),
+        _ => bail!("not implemented"),
+    }
 }

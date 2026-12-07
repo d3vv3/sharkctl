@@ -1,0 +1,13 @@
+{
+  "id": "00000000-0000-4000-8000-000000000000",
+  "email": "user@example.com",
+  "emailVerified": true,
+  "createdAt": "2020-01-01T00:00:00.000Z",
+  "subscriptionExpiresAt": "2027-06-30T12:00:00.000Z",
+  "twoFactorEnabled": true,
+  "serviceCredentials": {
+    "username": "svc-user",
+    "password": "svc-pass"
+  },
+  "settings": {"locale": "en", "marketing": null}
+}
