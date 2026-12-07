@@ -1,0 +1,188 @@
+use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
+
+use reqwest::{
+    Method,
+    blocking::Client,
+    header::{AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT},
+};
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::store::{Session, Tokens};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error("not logged in - run mako login")]
+    NotLoggedIn,
+    #[error("session expired - run mako login")]
+    SessionExpired,
+    #[error("server returned HTTP {status}: {body}")]
+    Http { status: u16, body: String },
+    #[error("network error: {0}")]
+    Network(#[from] reqwest::Error),
+    #[error("unexpected response: {0}")]
+    Decode(String),
+}
+
+pub struct Api {
+    client: Client,
+    base_url: String,
+    tokens: Option<Tokens>,
+}
+
+impl Api {
+    pub fn new(base_url: &str, tokens: Option<Tokens>) -> Result<Api, ApiError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            USER_AGENT,
+            HeaderValue::from_static("SurfsharkLinux/3.14.0 device/desktop"),
+        );
+        headers.insert("x-device-type", HeaderValue::from_static("desktop"));
+        headers.insert("x-device-platform", HeaderValue::from_static("linux"));
+        headers.insert("x-device-version", HeaderValue::from_static("3.14.0"));
+        let client = Client::builder()
+            .default_headers(headers)
+            .timeout(Duration::from_secs(15))
+            .build()?;
+        Ok(Api {
+            client,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            tokens,
+        })
+    }
+
+    pub fn tokens(&self) -> Option<&Tokens> {
+        self.tokens.as_ref()
+    }
+
+    pub fn set_tokens(&mut self, t: Option<Tokens>) {
+        self.tokens = t;
+    }
+
+    pub fn get<T: DeserializeOwned>(&mut self, path: &str, auth: bool) -> Result<T, ApiError> {
+        self.request(Method::GET, path, None, auth)
+    }
+
+    pub fn post<B: Serialize, T: DeserializeOwned>(
+        &mut self,
+        path: &str,
+        body: &B,
+        auth: bool,
+    ) -> Result<T, ApiError> {
+        self.request(Method::POST, path, Some(to_json(body)?), auth)
+    }
+
+    /// No renew and no status check: the caller interprets the status itself.
+    pub fn post_raw(
+        &mut self,
+        path: &str,
+        body: &impl Serialize,
+        bearer: Option<&str>,
+    ) -> Result<(u16, String), ApiError> {
+        self.send(Method::POST, path, Some(&to_json(body)?), bearer)
+    }
+
+    fn request<T: DeserializeOwned>(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+        auth: bool,
+    ) -> Result<T, ApiError> {
+        let (status, text) = if auth {
+            let token = self
+                .tokens
+                .as_ref()
+                .ok_or(ApiError::NotLoggedIn)?
+                .token
+                .clone();
+            let first = self.send(method.clone(), path, body.as_ref(), Some(&token))?;
+            if first.0 == 401 {
+                self.renew()?;
+                let token = self.tokens.as_ref().map(|t| t.token.clone());
+                self.send(method, path, body.as_ref(), token.as_deref())?
+            } else {
+                first
+            }
+        } else {
+            self.send(method, path, body.as_ref(), None)?
+        };
+        if !(200..300).contains(&status) {
+            return Err(ApiError::Http { status, body: text });
+        }
+        let text = if text.trim().is_empty() {
+            "null"
+        } else {
+            &text
+        };
+        serde_json::from_str(text).map_err(|e| ApiError::Decode(e.to_string()))
+    }
+
+    fn renew(&mut self) -> Result<(), ApiError> {
+        let renew_token = self
+            .tokens
+            .as_ref()
+            .ok_or(ApiError::NotLoggedIn)?
+            .renew_token
+            .clone();
+        let (status, text) = self.send(Method::POST, "/v1/auth/renew", None, Some(&renew_token))?;
+        match status {
+            200 => {
+                let t = serde_json::from_str(&text).map_err(|e| ApiError::Decode(e.to_string()))?;
+                self.tokens = Some(t);
+                Ok(())
+            }
+            400 | 401 => {
+                self.tokens = None;
+                Err(ApiError::SessionExpired)
+            }
+            _ => Err(ApiError::Http { status, body: text }),
+        }
+    }
+
+    fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        bearer: Option<&str>,
+    ) -> Result<(u16, String), ApiError> {
+        let mut req = self
+            .client
+            .request(method.clone(), format!("{}{path}", self.base_url));
+        if let Some(b) = bearer {
+            req = req.header(AUTHORIZATION, format!("Bearer {b}"));
+        }
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        let resp = req.send()?;
+        let status = resp.status().as_u16();
+        let text = resp.text()?;
+        dump(&method, path, status, &text);
+        Ok((status, text))
+    }
+}
+
+fn to_json(body: &impl Serialize) -> Result<serde_json::Value, ApiError> {
+    serde_json::to_value(body).map_err(|e| ApiError::Decode(e.to_string()))
+}
+
+/// Best-effort fixture recording; bodies hold tokens, hence 0600.
+fn dump(method: &Method, path: &str, status: u16, body: &str) {
+    let Some(dir) = std::env::var_os("MAKO_DUMP_DIR") else {
+        return;
+    };
+    let name = format!("{method}_{}_{status}.json", path.replace('/', "_"));
+    let _ = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(Path::new(&dir).join(name))
+        .and_then(|mut f| f.write_all(body.as_bytes()));
+}
+
+/// Copies tokens back so renewed or cleared tokens persist.
+pub fn update_session(api: &Api, s: &mut Session) {
+    s.tokens = api.tokens().cloned();
+}
