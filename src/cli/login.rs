@@ -20,7 +20,23 @@ pub fn run(ctx: &mut Ctx, code: bool) -> anyhow::Result<()> {
 }
 
 /// Password login, then 2FA if the server asks, then fetches the service credentials.
+/// Any failure restores the tokens that were in place before, so a failed attempt
+/// never replaces or deletes an existing session.
 pub fn login_flow(
+    ctx: &mut Ctx,
+    email: &str,
+    password: &str,
+    ask_otp: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<()> {
+    let previous = ctx.api.tokens().cloned();
+    let result = authenticate(ctx, email, password, ask_otp);
+    if result.is_err() {
+        ctx.api.set_tokens(previous);
+    }
+    result
+}
+
+fn authenticate(
     ctx: &mut Ctx,
     email: &str,
     password: &str,
@@ -28,11 +44,7 @@ pub fn login_flow(
 ) -> anyhow::Result<()> {
     if let LoginOutcome::NeedsOtp(_) = ctx.api.login(email, password)? {
         let otp = ask_otp()?;
-        if let Err(e) = ctx.api.activate(&otp) {
-            // the pending tokens are useless without activation
-            ctx.api.set_tokens(None);
-            return Err(e.into());
-        }
+        ctx.api.activate(&otp)?;
     }
     let me = ctx.api.me()?;
     ctx.session.service_credentials = me.service_credentials;

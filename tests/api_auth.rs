@@ -216,22 +216,82 @@ fn login_flow_without_2fa_never_asks_for_a_code() {
     assert!(ctx.session.service_credentials.is_some());
 }
 
-#[test]
-fn login_flow_bad_code_drops_pending_tokens() {
-    let mut server = Server::new();
+fn mock_423(server: &mut Server) {
     server
         .mock("POST", "/v1/auth/login")
         .with_status(423)
         .with_body(LOGIN_423)
         .create();
+}
+
+fn mock_bad_activate(server: &mut Server) {
     server
         .mock("POST", "/v1/auth/activate")
         .with_status(400)
         .create();
+}
+
+#[test]
+fn login_flow_bad_code_drops_pending_tokens() {
+    let mut server = Server::new();
+    mock_423(&mut server);
+    mock_bad_activate(&mut server);
     let (_d, mut ctx) = ctx(&server);
     login_flow(&mut ctx, "a@b.c", "pw", || Ok("000000".into())).unwrap_err();
     ctx.save().unwrap();
     assert!(Session::load(&ctx.paths).unwrap().tokens.is_none());
+}
+
+#[test]
+fn login_flow_otp_read_error_restores_previous_tokens() {
+    let mut server = Server::new();
+    mock_423(&mut server);
+    let (_d, mut ctx) = ctx(&server);
+    login_flow(&mut ctx, "a@b.c", "pw", || {
+        Err(anyhow::anyhow!("stdin closed"))
+    })
+    .unwrap_err();
+    ctx.save().unwrap();
+    assert!(Session::load(&ctx.paths).unwrap().tokens.is_none());
+
+    ctx.api.set_tokens(Some(tokens("old", "old-r")));
+    login_flow(&mut ctx, "a@b.c", "pw", || {
+        Err(anyhow::anyhow!("stdin closed"))
+    })
+    .unwrap_err();
+    ctx.save().unwrap();
+    assert_eq!(
+        Session::load(&ctx.paths).unwrap().tokens,
+        Some(tokens("old", "old-r"))
+    );
+}
+
+#[test]
+fn login_flow_wrong_code_while_logged_in_keeps_old_session() {
+    let mut server = Server::new();
+    mock_423(&mut server);
+    mock_bad_activate(&mut server);
+    let (_d, mut ctx) = ctx(&server);
+    ctx.api.set_tokens(Some(tokens("old", "old-r")));
+    login_flow(&mut ctx, "a@b.c", "pw", || Ok("000000".into())).unwrap_err();
+    ctx.save().unwrap();
+    assert_eq!(
+        Session::load(&ctx.paths).unwrap().tokens,
+        Some(tokens("old", "old-r"))
+    );
+}
+
+#[test]
+fn login_flow_wrong_password_while_logged_in_keeps_old_session() {
+    let mut server = Server::new();
+    server
+        .mock("POST", "/v1/auth/login")
+        .with_status(401)
+        .create();
+    let (_d, mut ctx) = ctx(&server);
+    ctx.api.set_tokens(Some(tokens("old", "old-r")));
+    login_flow(&mut ctx, "a@b.c", "bad", || panic!("asked for a code")).unwrap_err();
+    assert_eq!(ctx.api.tokens(), Some(&tokens("old", "old-r")));
 }
 
 #[test]
