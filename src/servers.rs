@@ -79,11 +79,18 @@ pub fn resolve<'a>(
     p: Protocol,
 ) -> Result<&'a Cluster, ResolveError> {
     let t = target.trim();
-    for tier in TIERS {
+    for (i, tier) in TIERS.into_iter().enumerate() {
+        // obfuscated hosts report load 0; only an exact name (tiers 0-1) may pick one
         let best = cs
             .iter()
             .filter(|c| supports(c, p) && tier(c, t))
-            .min_by_key(|c| (c.load, c.kind != "generic"));
+            .min_by_key(|c| {
+                (
+                    i >= 2 && c.kind == "obfuscated",
+                    c.load,
+                    c.kind != "generic",
+                )
+            });
         if let Some(c) = best {
             return Ok(c);
         }
@@ -311,6 +318,51 @@ mod tests {
             err.to_string(),
             "no server matches \"atlantis\" - see mako locations"
         );
+    }
+
+    #[test]
+    fn resolve_new_york_openvpn_prefers_non_obfuscated() {
+        let cs = fixture();
+        let c = resolve(&cs, "new york", Protocol::OpenVpnUdp).unwrap();
+        assert_eq!(short_name(c), "us-nyc");
+        let c = resolve(&cs, "us", Protocol::OpenVpnTcp).unwrap();
+        assert_ne!(c.kind, "obfuscated");
+    }
+
+    #[test]
+    fn resolve_obfuscated_only_when_tier_has_nothing_else() {
+        let cs = [cluster(
+            "de-fra-mp001",
+            "DE",
+            "Germany",
+            "Frankfurt",
+            "obfuscated",
+            0,
+        )];
+        let c = resolve(&cs, "Frankfurt", Protocol::OpenVpnUdp).unwrap();
+        assert_eq!(short_name(c), "de-fra-mp001");
+    }
+
+    #[test]
+    fn resolve_exact_obfuscated_name_still_resolves() {
+        let cs = fixture();
+        let c = resolve(&cs, "de-fra-mp001", Protocol::OpenVpnUdp).unwrap();
+        assert_eq!(c.kind, "obfuscated");
+        let c = resolve(&cs, "de-fra-mp001.prod.surfshark.com", Protocol::OpenVpnTcp).unwrap();
+        assert_eq!(short_name(c), "de-fra-mp001");
+    }
+
+    #[test]
+    fn tolerates_null_fields() {
+        let cs: Vec<Cluster> = serde_json::from_str(
+            r#"[{"connectionName":"xx-yyy.prod.surfshark.com","country":null,"tags":null,"load":null,
+                 "id":null,"countryCode":null,"region":null,"location":null,"type":null,"pubKey":null}]"#,
+        )
+        .unwrap();
+        assert_eq!(cs[0].country, "");
+        assert!(cs[0].tags.is_empty());
+        assert_eq!(cs[0].load, 0);
+        assert_eq!(cs[0].connection_name, "xx-yyy.prod.surfshark.com");
     }
 
     #[test]

@@ -1,20 +1,37 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{Api, ApiError};
+
+/// A JSON `null` counts as a missing field.
+fn null_to_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Cluster {
+    #[serde(deserialize_with = "null_to_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub country: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub country_code: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub region: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub location: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub connection_name: String,
     pub pub_key: Option<String>,
+    #[serde(deserialize_with = "null_to_default")]
     pub load: u8,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "null_to_default")]
     pub kind: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub tags: Vec<String>,
 }
 
