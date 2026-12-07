@@ -11,7 +11,7 @@ mod login;
 mod logout;
 mod whoami;
 
-pub use login::login_flow;
+pub use login::{code_login_flow, login_flow};
 pub use logout::wipe_login;
 pub use whoami::render_whoami;
 

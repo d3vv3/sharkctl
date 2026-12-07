@@ -1,6 +1,11 @@
+use std::time::{Duration, Instant};
+
 use mako::{
-    api::{Api, ApiError, auth::LoginOutcome},
-    cli::{Ctx, login_flow, render_whoami, wipe_login},
+    api::{
+        Api, ApiError,
+        auth::{LoginCode, LoginOutcome, expiry_deadline, parse_rfc3339, poll_until},
+    },
+    cli::{Ctx, code_login_flow, login_flow, render_whoami, wipe_login},
     store::{Config, Paths, ServiceCredentials, Session, Tokens, WgKey},
 };
 use mockito::{Matcher, Server};
@@ -8,6 +13,7 @@ use serde_json::json;
 
 const LOGIN_423: &str = include_str!("fixtures/login_423.json");
 const USERS_ME: &str = include_str!("fixtures/users_me.json");
+const LOGIN_CODE: &str = include_str!("fixtures/login_code.json");
 
 fn tokens(token: &str, renew: &str) -> Tokens {
     Tokens {
@@ -340,4 +346,193 @@ fn whoami_output() {
         render_whoami(&bare, &s),
         "email: unknown\nservice credentials: no\nwireguard key: none\n"
     );
+}
+
+fn login_code() -> LoginCode {
+    serde_json::from_str(LOGIN_CODE).unwrap()
+}
+
+fn mock_poll(server: &mut Server, status: usize, body: &str) -> mockito::Mock {
+    server
+        .mock("POST", "/v1/auth/remote")
+        .match_body(Matcher::Json(json!({"hash": login_code().hash})))
+        .with_status(status)
+        .with_body(body)
+        .create()
+}
+
+#[test]
+fn create_login_code_parses_fixture() {
+    let mut server = Server::new();
+    let m = server
+        .mock("POST", "/v1/account/authorization/create")
+        .with_status(200)
+        .with_body(LOGIN_CODE)
+        .create();
+    let mut api = Api::new(&server.url(), None).unwrap();
+    let code = api.create_login_code().unwrap();
+    assert_eq!(code.code, "ABC123");
+    assert_eq!(code.hash, "9f2c4e7a1b3d5f60718293a4b5c6d7e8");
+    assert_eq!(code.expires_at, "2026-12-08T12:00:00.000Z");
+    m.assert();
+}
+
+#[test]
+fn poll_login_code_404_is_pending_200_is_tokens() {
+    let mut server = Server::new();
+    let pending = mock_poll(&mut server, 404, "");
+    let mut api = Api::new(&server.url(), None).unwrap();
+    assert_eq!(api.poll_login_code(&login_code().hash).unwrap(), None);
+    assert!(api.tokens().is_none());
+    pending.remove();
+
+    mock_poll(&mut server, 200, r#"{"token":"t","renewToken":"r"}"#);
+    let got = api.poll_login_code(&login_code().hash).unwrap();
+    assert_eq!(got, Some(tokens("t", "r")));
+    assert_eq!(api.tokens(), Some(&tokens("t", "r")));
+}
+
+#[test]
+fn poll_login_code_other_status_is_an_error() {
+    let mut server = Server::new();
+    mock_poll(&mut server, 500, "boom");
+    let mut api = Api::new(&server.url(), None).unwrap();
+    let err = api.poll_login_code(&login_code().hash).unwrap_err();
+    assert!(matches!(err, ApiError::Http { status: 500, .. }));
+}
+
+#[test]
+fn code_login_polls_until_200() {
+    let mut server = Server::new();
+    let pending = server
+        .mock("POST", "/v1/auth/remote")
+        .with_status(404)
+        .expect(2)
+        .create();
+    let done = server
+        .mock("POST", "/v1/auth/remote")
+        .with_status(200)
+        .with_body(r#"{"token":"t","renewToken":"r"}"#)
+        .expect(1)
+        .create();
+    let mut api = Api::new(&server.url(), None).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let got = poll_until(&mut api, &login_code(), Duration::from_millis(1), deadline).unwrap();
+    assert_eq!(got, tokens("t", "r"));
+    pending.assert();
+    done.assert();
+}
+
+#[test]
+fn code_login_times_out() {
+    let mut server = Server::new();
+    server
+        .mock("POST", "/v1/auth/remote")
+        .with_status(404)
+        .expect_at_least(1)
+        .create();
+    let mut api = Api::new(&server.url(), None).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(20);
+    let err = poll_until(&mut api, &login_code(), Duration::from_millis(1), deadline).unwrap_err();
+    assert!(err.to_string().contains("expired"), "{err}");
+    assert!(err.to_string().contains("mako login --code"), "{err}");
+}
+
+#[test]
+fn rfc3339_parses_to_unix_time() {
+    assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(parse_rfc3339("2026-12-08T12:00:00Z"), Some(1796731200));
+    assert_eq!(parse_rfc3339("2026-12-08T12:00:00.000Z"), Some(1796731200));
+    assert_eq!(
+        parse_rfc3339("2026-12-08T12:00:00.5+01:30"),
+        Some(1796725800)
+    );
+    assert_eq!(parse_rfc3339("2026-12-08T10:30:00-01:30"), Some(1796731200));
+    assert_eq!(parse_rfc3339("2024-02-29T23:59:59Z"), Some(1709251199));
+}
+
+#[test]
+fn rfc3339_rejects_garbage() {
+    for bad in [
+        "",
+        "soon",
+        "2026-12-08",
+        "2026-12-08T12:00:00",
+        "2026-13-08T12:00:00Z",
+        "2026-12-32T12:00:00Z",
+        "2026-12-08T24:00:00Z",
+        "2026-12-08 12:00:00Z",
+        "2026-12-08T12:00:00+0100",
+        "2026-12-08T12:00:00.Z",
+    ] {
+        assert_eq!(parse_rfc3339(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn code_login_flow_stores_tokens_and_credentials() {
+    let mut server = Server::new();
+    server
+        .mock("POST", "/v1/account/authorization/create")
+        .with_status(200)
+        .with_body(LOGIN_CODE)
+        .create();
+    server
+        .mock("POST", "/v1/auth/remote")
+        .with_status(200)
+        .with_body(r#"{"token":"t","renewToken":"r"}"#)
+        .create();
+    let me = server
+        .mock("GET", "/v1/account/users/me")
+        .match_header("authorization", "Bearer t")
+        .with_status(200)
+        .with_body(USERS_ME)
+        .create();
+    let (_d, mut ctx) = ctx(&server);
+    let mut shown = None;
+    code_login_flow(&mut ctx, Duration::from_millis(1), |c| {
+        shown = Some(c.code.clone())
+    })
+    .unwrap();
+    ctx.save().unwrap();
+    me.assert();
+    assert_eq!(shown.as_deref(), Some("ABC123"));
+    let saved = Session::load(&ctx.paths).unwrap();
+    assert_eq!(saved.tokens, Some(tokens("t", "r")));
+    assert_eq!(saved.service_credentials.unwrap().username, "svc-user");
+}
+
+#[test]
+fn code_login_flow_failure_keeps_old_session() {
+    let mut server = Server::new();
+    server
+        .mock("POST", "/v1/account/authorization/create")
+        .with_status(200)
+        .with_body(LOGIN_CODE)
+        .create();
+    server
+        .mock("POST", "/v1/auth/remote")
+        .with_status(200)
+        .with_body(r#"{"token":"new","renewToken":"new-r"}"#)
+        .create();
+    server
+        .mock("GET", "/v1/account/users/me")
+        .with_status(500)
+        .create();
+    let (_d, mut ctx) = ctx(&server);
+    ctx.api.set_tokens(Some(tokens("old", "old-r")));
+    code_login_flow(&mut ctx, Duration::from_millis(1), |_| {}).unwrap_err();
+    assert_eq!(ctx.api.tokens(), Some(&tokens("old", "old-r")));
+}
+
+#[test]
+fn expiry_deadline_falls_back_to_five_minutes() {
+    let mut code = login_code();
+    for unparsable in ["", "tomorrow"] {
+        code.expires_at = unparsable.into();
+        let left = expiry_deadline(&code) - Instant::now();
+        assert!(left > Duration::from_secs(295) && left <= Duration::from_secs(300));
+    }
+    code.expires_at = "2001-01-01T00:00:00Z".into();
+    assert!(expiry_deadline(&code) <= Instant::now());
 }
