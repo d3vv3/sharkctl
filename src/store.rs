@@ -210,7 +210,7 @@ fn corrupt(file: &Path, e: impl std::fmt::Display) -> anyhow::Error {
 }
 
 /// Writes `<file>.tmp` (created with `mode`) and renames it over `file`.
-fn write_atomic(file: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+pub(crate) fn write_atomic(file: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let mut tmp = file.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
