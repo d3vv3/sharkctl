@@ -3,10 +3,11 @@ use std::time::{Duration, Instant};
 use mako::{
     api::{
         Api, ApiError,
-        auth::{LoginCode, LoginOutcome, expiry_deadline, parse_rfc3339, poll_until},
+        auth::{LoginCode, LoginOutcome, expiry_deadline, poll_until},
     },
     cli::{Ctx, code_login_flow, login_flow, render_whoami, wipe_login},
     store::{Config, Paths, ServiceCredentials, Session, Tokens, WgKey},
+    time::parse_rfc3339,
 };
 use mockito::{Matcher, Server};
 use serde_json::json;
