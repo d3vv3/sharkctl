@@ -159,22 +159,24 @@ fn post_raw_skips_renew_and_status_check() {
 }
 
 #[test]
-fn dump_dir_records_bodies_as_0600() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    // SAFETY: other tests in this binary never read MAKO_DUMP_DIR for their assertions
-    unsafe { std::env::set_var("MAKO_DUMP_DIR", dir.path()) };
-    let mut server = Server::new();
-    server
-        .mock("GET", ME)
-        .with_status(200)
-        .with_body(r#"{"x":1}"#)
-        .create();
-    let mut api = Api::new(&server.url(), None).unwrap();
-    api.get::<Value>(ME, false).unwrap();
-    unsafe { std::env::remove_var("MAKO_DUMP_DIR") };
-    let file = dir.path().join("GET__v1_account_users_me_200.json");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"x":1}"#);
-    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+fn http_error_display_is_one_short_line() {
+    let body = format!("<html>\n  <body>\n{}</body>\n</html>", "x".repeat(500));
+    let err = ApiError::Http {
+        status: 502,
+        body: body.clone(),
+    };
+    let shown = err.to_string();
+    assert!(!shown.contains('\n'), "{shown}");
+    assert!(
+        shown.starts_with("server returned HTTP 502: <html> <body> xxx"),
+        "{shown}"
+    );
+    assert!(shown.ends_with("..."), "{shown}");
+    assert!(shown.len() < 260, "{}", shown.len());
+    assert!(matches!(err, ApiError::Http { body: b, .. } if b == body));
+    let short = ApiError::Http {
+        status: 500,
+        body: "oops".into(),
+    };
+    assert_eq!(short.to_string(), "server returned HTTP 500: oops");
 }

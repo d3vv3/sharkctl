@@ -15,12 +15,21 @@ pub enum ApiError {
     NotLoggedIn,
     #[error("session expired - run mako login")]
     SessionExpired,
-    #[error("server returned HTTP {status}: {body}")]
+    #[error("server returned HTTP {status}: {}", one_line(body))]
     Http { status: u16, body: String },
     #[error("network error: {0}")]
     Network(#[from] reqwest::Error),
     #[error("unexpected response: {0}")]
     Decode(String),
+}
+
+/// Whitespace collapsed and truncated so an error stays on one line.
+fn one_line(body: &str) -> String {
+    let collapsed = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    match collapsed.char_indices().nth(200) {
+        Some((i, _)) => format!("{}...", &collapsed[..i]),
+        None => collapsed,
+    }
 }
 
 pub struct Api {
