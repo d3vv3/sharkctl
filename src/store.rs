@@ -189,6 +189,9 @@ impl Session {
             .mode(0o700)
             .create(&paths.state)
             .with_context(|| format!("cannot create {}", paths.state.display()))?;
+        // DirBuilder's mode only applies to directories it creates
+        fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("cannot set permissions on {}", paths.state.display()))?;
         let json = serde_json::to_vec_pretty(self).context("cannot serialize session")?;
         write_atomic(&paths.session_file(), &json, 0o600)
     }
@@ -333,6 +336,16 @@ mod tests {
         assert!(!p.state.join("session.json.tmp").exists());
         let json = std::fs::read_to_string(p.session_file()).unwrap();
         assert!(json.contains("\"renewToken\""), "{json}");
+    }
+
+    #[test]
+    fn session_save_tightens_existing_state_dir() {
+        let (_d, p) = paths();
+        std::fs::create_dir_all(&p.state).unwrap();
+        std::fs::set_permissions(&p.state, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Session::default().save(&p).unwrap();
+        let mode = std::fs::metadata(&p.state).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[test]
