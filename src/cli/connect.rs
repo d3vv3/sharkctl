@@ -17,19 +17,29 @@ pub fn run(
     protocol: Option<ConnectProtocol>,
     cleanweb: bool,
 ) -> Result<()> {
-    let protocol = protocol.map(|p| match p {
-        ConnectProtocol::Wireguard => Protocol::WireGuard,
-        ConnectProtocol::OpenvpnUdp => Protocol::OpenVpnUdp,
-        ConnectProtocol::OpenvpnTcp => Protocol::OpenVpnTcp,
-    });
+    let protocol = match protocol {
+        Some(ConnectProtocol::Wireguard) => Protocol::WireGuard,
+        Some(ConnectProtocol::OpenvpnUdp) => Protocol::OpenVpnUdp,
+        Some(ConnectProtocol::OpenvpnTcp) => Protocol::OpenVpnTcp,
+        None => ctx.config.default_protocol,
+    };
+    // before touching D-Bus, so this error shows even without NetworkManager
+    ensure_supported(protocol)?;
     connect_with(
         ctx,
         &NmBackend::new()?,
         target.as_deref(),
-        protocol,
+        Some(protocol),
         cleanweb,
     )?;
     println!("connected");
+    Ok(())
+}
+
+fn ensure_supported(protocol: Protocol) -> Result<()> {
+    if protocol != Protocol::WireGuard {
+        bail!("openvpn is not supported yet");
+    }
     Ok(())
 }
 
@@ -52,9 +62,7 @@ pub fn connect_with(
     cleanweb: bool,
 ) -> Result<()> {
     let protocol = protocol.unwrap_or(ctx.config.default_protocol);
-    if protocol != Protocol::WireGuard {
-        bail!("openvpn is not supported yet");
-    }
+    ensure_supported(protocol)?;
     let target = pick_target(arg, &ctx.session, &ctx.config)?;
 
     let mut clusters = load_clusters(&mut ctx.api, &ctx.paths, false)?;

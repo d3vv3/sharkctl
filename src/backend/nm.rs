@@ -270,33 +270,45 @@ async fn deactivate(conn: &Connection, path: &OwnedObjectPath) -> zbus::Result<(
 }
 
 /// Tries every mako connection, so one failure does not leave the others up.
+/// Returns how many were really deactivated.
 async fn deactivate_all_mako(conn: &Connection) -> zbus::Result<usize> {
     let found = mako_active(conn).await?;
     let mut results = Vec::new();
     for (path, _) in &found {
         results.push(deactivate(conn, path).await);
     }
-    first_real_error(results)?;
-    Ok(found.len())
+    settle_deactivations(results)
 }
+
+/// D-Bus error names `DeactivateConnection` uses for a connection that has already vanished.
+const GONE_ERRORS: [&str; 3] = [
+    "org.freedesktop.DBus.Error.UnknownObject",
+    "org.freedesktop.NetworkManager.ConnectionNotActive",
+    "org.freedesktop.NetworkManager.UnknownConnection",
+];
 
 /// A connection that is already gone needs no deactivation.
 fn already_gone(e: &zbus::Error) -> bool {
     match e {
+        // zbus turns the standard D-Bus error names into `fdo::Error` variants
         zbus::Error::FDO(e) => matches!(**e, zbus::fdo::Error::UnknownObject(_)),
-        zbus::Error::MethodError(name, ..) => {
-            name.as_str() == "org.freedesktop.DBus.Error.UnknownObject"
-        }
+        zbus::Error::MethodError(name, ..) => GONE_ERRORS.contains(&name.as_str()),
         _ => false,
     }
 }
 
-/// Fails with the first error that is not `already_gone`.
-fn first_real_error(results: Vec<zbus::Result<()>>) -> zbus::Result<()> {
-    results
-        .into_iter()
-        .find_map(|r| r.err().filter(|e| !already_gone(e)))
-        .map_or(Ok(()), Err)
+/// The number of successful deactivations, or the first error that is not `already_gone`.
+fn settle_deactivations(results: Vec<zbus::Result<()>>) -> zbus::Result<usize> {
+    let mut done = 0;
+    let mut failure = None;
+    for r in results {
+        match r {
+            Ok(()) => done += 1,
+            Err(e) if already_gone(&e) => {}
+            Err(e) => failure = failure.or(Some(e)),
+        }
+    }
+    failure.map_or(Ok(done), Err)
 }
 
 /// Calls `done` every `interval` until it returns true; false if `timeout` ran out first.
@@ -431,9 +443,9 @@ impl Backend for NmBackend {
     }
 
     fn disconnect(&self) -> anyhow::Result<bool> {
-        let n = block_on(deactivate_all_mako(&self.conn))
+        let stopped = block_on(deactivate_all_mako(&self.conn))
             .context("cannot deactivate the mako connection")?;
-        Ok(n > 0)
+        Ok(stopped > 0)
     }
 
     fn active(&self) -> anyhow::Result<Option<ActiveInfo>> {
@@ -762,22 +774,73 @@ mod tests {
         zbus::Error::FDO(Box::new(fdo::Error::UnknownObject("/gone".into())))
     }
 
+    /// An error reply as `DeactivateConnection` would return it, converted by zbus.
+    fn error_reply(name: &str) -> zbus::Error {
+        let call = zbus::message::Message::method_call("/org/freedesktop/NetworkManager", "Do")
+            .build(&())
+            .unwrap();
+        let reply = zbus::message::Message::error(&call.header(), name)
+            .build(&"details")
+            .unwrap();
+        zbus::Error::from(reply)
+    }
+
     #[test]
-    fn already_gone_matches_unknown_object_only() {
-        assert!(already_gone(&unknown_object()));
-        assert!(!already_gone(&zbus::Error::FDO(Box::new(
-            fdo::Error::AccessDenied("no".into())
-        ))));
+    fn already_gone_for_each_vanished_connection_error() {
+        for name in GONE_ERRORS {
+            assert!(already_gone(&error_reply(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn already_gone_matches_the_method_error_branch_by_name() {
+        // these names are not standard, so zbus keeps them as `MethodError`
+        for name in [
+            "org.freedesktop.NetworkManager.ConnectionNotActive",
+            "org.freedesktop.NetworkManager.UnknownConnection",
+        ] {
+            let e = error_reply(name);
+            assert!(matches!(e, zbus::Error::MethodError(..)));
+            assert!(already_gone(&e), "{name}");
+        }
+    }
+
+    #[test]
+    fn already_gone_is_false_for_other_errors() {
+        for name in [
+            "org.freedesktop.NetworkManager.PermissionDenied",
+            "org.freedesktop.DBus.Error.AccessDenied",
+        ] {
+            assert!(!already_gone(&error_reply(name)), "{name}");
+        }
         assert!(!already_gone(&zbus::Error::Failure("x".into())));
     }
 
     #[test]
-    fn first_real_error_ignores_gone_connections() {
-        assert!(first_real_error(vec![]).is_ok());
-        assert!(first_real_error(vec![Ok(()), Err(unknown_object())]).is_ok());
-        let err = first_real_error(vec![
+    fn settle_deactivations_counts_only_real_deactivations() {
+        assert_eq!(settle_deactivations(vec![]).unwrap(), 0);
+        assert_eq!(settle_deactivations(vec![Ok(()), Ok(())]).unwrap(), 2);
+        assert_eq!(
+            settle_deactivations(vec![Err(unknown_object()), Ok(())]).unwrap(),
+            1
+        );
+        // everything already gone: nothing was disconnected
+        assert_eq!(
+            settle_deactivations(vec![
+                Err(unknown_object()),
+                Err(error_reply(GONE_ERRORS[1]))
+            ])
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn settle_deactivations_reports_first_real_error_after_trying_all() {
+        let err = settle_deactivations(vec![
             Err(unknown_object()),
             Err(zbus::Error::Failure("first".into())),
+            Ok(()),
             Err(zbus::Error::Failure("second".into())),
         ])
         .unwrap_err();

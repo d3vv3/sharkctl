@@ -9,7 +9,7 @@ use super::Ctx;
 use crate::{
     api::auth::{LoginCode, LoginOutcome, expiry_deadline, poll_until},
     backend::{Backend, nm::NmBackend},
-    servers::{Cluster, load_clusters},
+    servers::Cluster,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -111,7 +111,8 @@ fn try_remember_home_country(ctx: &mut Ctx) -> anyhow::Result<()> {
         return Ok(());
     }
     let country = ctx.api.ip_info()?.country.context("no country reported")?;
-    let clusters = load_clusters(&mut ctx.api, &ctx.paths, false)?;
+    // not `load_clusters`: it prints warnings, and this step must stay silent
+    let clusters = ctx.api.clusters()?;
     let code = country_code_for(&clusters, &country).context("unknown country")?;
     ctx.config.home_country = Some(code);
     ctx.config.save(&ctx.paths)
