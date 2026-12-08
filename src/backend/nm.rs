@@ -1,0 +1,714 @@
+//! NetworkManager backend over D-Bus.
+//!
+//! zbus has no blocking API, so every D-Bus call runs inside `zbus::block_on`.
+
+use std::collections::HashMap;
+use std::future::poll_fn;
+use std::net::Ipv4Addr;
+use std::pin::Pin;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, anyhow, bail};
+use zbus::export::futures_core::Stream;
+use zbus::proxy::CacheProperties;
+use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, block_on};
+
+use super::{ActiveInfo, Backend, Profile, WgProfile};
+
+pub type Settings = HashMap<String, HashMap<String, OwnedVariant>>;
+
+const NAME_PREFIX: &str = "mako-";
+const WG_INTERFACE: &str = "mako-wg";
+pub const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(30);
+
+const STATE_ACTIVATED: u32 = 2;
+const STATE_DEACTIVATED: u32 = 4;
+
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager",
+    default_service = "org.freedesktop.NetworkManager",
+    default_path = "/org/freedesktop/NetworkManager"
+)]
+trait NetworkManager {
+    #[zbus(name = "AddAndActivateConnection2")]
+    fn add_and_activate_connection2(
+        &self,
+        connection: Settings,
+        device: &ObjectPath<'_>,
+        specific_object: &ObjectPath<'_>,
+        options: HashMap<&str, Variant<'_>>,
+    ) -> zbus::Result<(
+        OwnedObjectPath,
+        OwnedObjectPath,
+        HashMap<String, OwnedVariant>,
+    )>;
+
+    fn deactivate_connection(&self, active_connection: &ObjectPath<'_>) -> zbus::Result<()>;
+
+    #[zbus(property)]
+    fn active_connections(&self) -> zbus::Result<Vec<OwnedObjectPath>>;
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager.Connection.Active",
+    default_service = "org.freedesktop.NetworkManager"
+)]
+trait ActiveConnection {
+    #[zbus(property)]
+    fn id(&self) -> zbus::Result<String>;
+
+    // Not `state`: its property stream would clash with the `state_changed` signal.
+    #[zbus(property, name = "State")]
+    fn connection_state(&self) -> zbus::Result<u32>;
+
+    #[zbus(signal)]
+    fn state_changed(&self, state: u32, reason: u32) -> zbus::Result<()>;
+}
+
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+pub enum ConnectError {
+    #[error("connection failed: {reason}")]
+    Failed { reason: String },
+    #[error("connection timed out after 30s")]
+    Timeout,
+}
+
+fn ov<'a>(v: impl Into<Variant<'a>>) -> anyhow::Result<OwnedVariant> {
+    Ok(OwnedVariant::try_from(v.into())?)
+}
+
+fn set(s: &mut Settings, section: &str, key: &str, v: OwnedVariant) {
+    s.entry(section.into()).or_default().insert(key.into(), v);
+}
+
+fn dict(items: Vec<(&str, OwnedVariant)>) -> HashMap<String, OwnedVariant> {
+    items.into_iter().map(|(k, v)| (k.into(), v)).collect()
+}
+
+fn format_uuid_v4(mut b: [u8; 16]) -> String {
+    b[6] = b[6] & 0x0f | 0x40;
+    b[8] = b[8] & 0x3f | 0x80;
+    let hex = |r: &[u8]| r.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    format!(
+        "{}-{}-{}-{}-{}",
+        hex(&b[0..4]),
+        hex(&b[4..6]),
+        hex(&b[6..8]),
+        hex(&b[8..10]),
+        hex(&b[10..16])
+    )
+}
+
+fn uuid_v4() -> anyhow::Result<String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| anyhow!("cannot generate a uuid: {e}"))?;
+    Ok(format_uuid_v4(b))
+}
+
+/// The NetworkManager settings dictionary for `p`, ready for `AddAndActivateConnection2`.
+pub fn nm_settings(p: &Profile) -> anyhow::Result<Settings> {
+    let mut s = match p {
+        Profile::WireGuard(w) => wireguard_settings(w)?,
+        Profile::OpenVpn(_) => bail!("openvpn is not supported yet"),
+    };
+    set(&mut s, "connection", "id", ov(p.name())?);
+    set(&mut s, "connection", "uuid", ov(uuid_v4()?)?);
+    set(&mut s, "connection", "autoconnect", ov(false)?);
+    set(&mut s, "ipv4", "dns-search", ov(vec!["~."])?);
+    set(&mut s, "ipv4", "dns-priority", ov(-50i32)?);
+    set(&mut s, "ipv6", "method", ov("disabled")?);
+    Ok(s)
+}
+
+fn wireguard_settings(w: &WgProfile) -> anyhow::Result<Settings> {
+    let (addr, prefix) = w
+        .address
+        .split_once('/')
+        .with_context(|| format!("invalid address {:?}, expected a.b.c.d/n", w.address))?;
+    addr.parse::<Ipv4Addr>()
+        .with_context(|| format!("invalid address {addr:?}"))?;
+    let prefix: u32 = prefix
+        .parse()
+        .ok()
+        .filter(|n| *n <= 32)
+        .with_context(|| format!("invalid prefix length in {:?}", w.address))?;
+    let dns = w
+        .dns
+        .iter()
+        .map(|d| {
+            let ip: Ipv4Addr = d
+                .parse()
+                .with_context(|| format!("invalid dns server {d:?}"))?;
+            Ok(u32::from_ne_bytes(ip.octets()))
+        })
+        .collect::<anyhow::Result<Vec<u32>>>()?;
+
+    let peer = dict(vec![
+        ("public-key", ov(w.peer_public_key.as_str())?),
+        ("endpoint", ov(w.endpoint.as_str())?),
+        ("allowed-ips", ov(vec!["0.0.0.0/0"])?),
+        ("persistent-keepalive", ov(25u32)?),
+    ]);
+    let address = dict(vec![("address", ov(addr)?), ("prefix", ov(prefix)?)]);
+
+    let mut s = Settings::new();
+    set(&mut s, "connection", "type", ov("wireguard")?);
+    set(&mut s, "connection", "interface-name", ov(WG_INTERFACE)?);
+    set(
+        &mut s,
+        "wireguard",
+        "private-key",
+        ov(w.private_key.as_str())?,
+    );
+    set(&mut s, "wireguard", "mtu", ov(w.mtu)?);
+    set(&mut s, "wireguard", "peers", ov(vec![peer])?);
+    set(&mut s, "ipv4", "method", ov("manual")?);
+    set(&mut s, "ipv4", "address-data", ov(vec![address])?);
+    set(&mut s, "ipv4", "dns", ov(dns)?);
+    Ok(s)
+}
+
+/// Short name for an `NMActiveConnectionStateReason` value.
+fn reason_name(reason: u32) -> String {
+    const NAMES: [&str; 15] = [
+        "unknown",
+        "none",
+        "user-disconnected",
+        "device-disconnected",
+        "service-stopped",
+        "ip-config-invalid",
+        "connect-timeout",
+        "service-start-timeout",
+        "service-start-failed",
+        "no-secrets",
+        "login-failed",
+        "connection-removed",
+        "dependency-failed",
+        "device-realize-failed",
+        "device-removed",
+    ];
+    match NAMES.get(reason as usize) {
+        Some(name) => (*name).into(),
+        None => format!("reason {reason}"),
+    }
+}
+
+/// Consumes `(state, reason)` pairs until the connection is activated, deactivated, or time runs out.
+pub fn wait_activation(rx: &Receiver<(u32, u32)>, timeout: Duration) -> Result<(), ConnectError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok((STATE_ACTIVATED, _)) => return Ok(()),
+            Ok((STATE_DEACTIVATED, reason)) => {
+                return Err(ConnectError::Failed {
+                    reason: reason_name(reason),
+                });
+            }
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) => return Err(ConnectError::Timeout),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(ConnectError::Failed {
+                    reason: "lost the state listener".into(),
+                });
+            }
+        }
+    }
+}
+
+/// Passes `result` through, calling `deactivate` first when it is an error.
+pub fn finish_activation(
+    result: Result<(), ConnectError>,
+    deactivate: impl FnOnce(),
+) -> Result<(), ConnectError> {
+    if result.is_err() {
+        deactivate();
+    }
+    result
+}
+
+async fn nm_proxy(conn: &Connection) -> zbus::Result<NetworkManagerProxy<'static>> {
+    NetworkManagerProxy::builder(conn)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+}
+
+async fn active_proxy(
+    conn: &Connection,
+    path: OwnedObjectPath,
+) -> zbus::Result<ActiveConnectionProxy<'static>> {
+    ActiveConnectionProxy::builder(conn)
+        .path(path)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+}
+
+/// Active connections whose id starts with `mako-`. Entries that vanish mid-listing are skipped.
+async fn mako_active(
+    conn: &Connection,
+) -> zbus::Result<Vec<(OwnedObjectPath, ActiveConnectionProxy<'static>)>> {
+    let mut found = Vec::new();
+    for path in nm_proxy(conn).await?.active_connections().await? {
+        let Ok(proxy) = active_proxy(conn, path.clone()).await else {
+            continue;
+        };
+        if proxy.id().await.is_ok_and(|id| id.starts_with(NAME_PREFIX)) {
+            found.push((path, proxy));
+        }
+    }
+    Ok(found)
+}
+
+async fn deactivate(conn: &Connection, path: &OwnedObjectPath) -> zbus::Result<()> {
+    nm_proxy(conn).await?.deactivate_connection(path).await
+}
+
+async fn deactivate_all_mako(conn: &Connection) -> zbus::Result<usize> {
+    let found = mako_active(conn).await?;
+    for (path, _) in &found {
+        deactivate(conn, path).await?;
+    }
+    Ok(found.len())
+}
+
+async fn add_and_activate(conn: &Connection, settings: Settings) -> zbus::Result<OwnedObjectPath> {
+    let root = ObjectPath::from_static_str_unchecked("/");
+    let options = HashMap::from([("persist", Variant::from("volatile"))]);
+    let (_, active, _) = nm_proxy(conn)
+        .await?
+        .add_and_activate_connection2(settings, &root, &root, options)
+        .await?;
+    Ok(active)
+}
+
+async fn first_mako(conn: &Connection) -> zbus::Result<Option<ActiveInfo>> {
+    let Some((_, proxy)) = mako_active(conn).await?.into_iter().next() else {
+        return Ok(None);
+    };
+    Ok(Some(ActiveInfo {
+        name: proxy.id().await?,
+        activated: proxy.connection_state().await? == STATE_ACTIVATED,
+    }))
+}
+
+/// Forwards `StateChanged` signals into `tx`; reports on `ready` once the subscription is in place.
+async fn forward_state_changes(
+    conn: Connection,
+    path: OwnedObjectPath,
+    tx: Sender<(u32, u32)>,
+    ready: Sender<Result<(), String>>,
+) {
+    let proxy = match active_proxy(&conn, path).await {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = ready.send(Err(e.to_string()));
+            return;
+        }
+    };
+    let mut stream = match proxy.receive_state_changed().await {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = ready.send(Err(e.to_string()));
+            return;
+        }
+    };
+    let _ = ready.send(Ok(()));
+    while let Some(msg) = poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await {
+        let Ok(args) = msg.args() else { continue };
+        if tx.send((args.state, args.reason)).is_err() {
+            break;
+        }
+    }
+}
+
+pub struct NmBackend {
+    conn: Connection,
+}
+
+impl NmBackend {
+    pub fn new() -> anyhow::Result<NmBackend> {
+        let conn = block_on(Connection::system())
+            .context("cannot reach the system D-Bus, is NetworkManager running?")?;
+        Ok(NmBackend { conn })
+    }
+
+    /// Subscribes to state changes of `path`, then seeds the channel with the current state so
+    /// an activation that already finished is not missed.
+    fn watch_state(&self, path: &OwnedObjectPath) -> anyhow::Result<Receiver<(u32, u32)>> {
+        let (tx, rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (conn, listen_path, listen_tx) = (self.conn.clone(), path.clone(), tx.clone());
+        thread::spawn(move || {
+            block_on(forward_state_changes(
+                conn,
+                listen_path,
+                listen_tx,
+                ready_tx,
+            ))
+        });
+        ready_rx
+            .recv()
+            .map_err(|_| anyhow!("state listener stopped unexpectedly"))?
+            .map_err(|e| anyhow!("cannot subscribe to connection state: {e}"))?;
+        let state = block_on(async {
+            active_proxy(&self.conn, path.clone())
+                .await?
+                .connection_state()
+                .await
+        })
+        .context("cannot read connection state")?;
+        let _ = tx.send((state, 0));
+        Ok(rx)
+    }
+}
+
+impl Backend for NmBackend {
+    fn connect(&self, p: &Profile) -> anyhow::Result<()> {
+        let settings = nm_settings(p)?;
+        block_on(deactivate_all_mako(&self.conn))
+            .context("cannot deactivate the current mako connection")?;
+        let active = block_on(add_and_activate(&self.conn, settings))
+            .context("networkmanager refused the connection")?;
+        let result = self
+            .watch_state(&active)
+            .map_err(|e| ConnectError::Failed {
+                reason: format!("{e:#}"),
+            })
+            .and_then(|rx| wait_activation(&rx, ACTIVATION_TIMEOUT));
+        finish_activation(result, || {
+            let _ = block_on(deactivate(&self.conn, &active));
+        })?;
+        Ok(())
+    }
+
+    fn disconnect(&self) -> anyhow::Result<bool> {
+        let n = block_on(deactivate_all_mako(&self.conn))
+            .context("cannot deactivate the mako connection")?;
+        Ok(n > 0)
+    }
+
+    fn active(&self) -> anyhow::Result<Option<ActiveInfo>> {
+        block_on(first_mako(&self.conn)).context("cannot read active connections")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{OvpnProfile, WgProfile};
+    use std::sync::mpsc;
+
+    fn wg() -> WgProfile {
+        WgProfile {
+            name: "mako-de-fra-wg".into(),
+            private_key: "privkey=".into(),
+            peer_public_key: "serverpub=".into(),
+            endpoint: "de-fra.prod.surfshark.com:51820".into(),
+            address: "10.14.0.2/16".into(),
+            dns: vec!["162.252.172.57".into(), "149.154.159.92".into()],
+            mtu: 1350,
+        }
+    }
+
+    fn settings() -> Settings {
+        nm_settings(&Profile::WireGuard(wg())).unwrap()
+    }
+
+    fn get<'a>(s: &'a Settings, section: &str, key: &str) -> &'a OwnedVariant {
+        s.get(section)
+            .and_then(|m| m.get(key))
+            .unwrap_or_else(|| panic!("missing {section}.{key}"))
+    }
+
+    fn sig(v: &OwnedVariant) -> String {
+        v.value_signature().to_string()
+    }
+
+    fn strings(v: &OwnedVariant) -> Vec<String> {
+        Vec::<String>::try_from(v.try_clone().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn wg_settings_have_safety_flags() {
+        let s = settings();
+        assert!(!bool::try_from(get(&s, "connection", "autoconnect")).unwrap());
+        assert_eq!(strings(get(&s, "ipv4", "dns-search")), ["~."]);
+        assert_eq!(i32::try_from(get(&s, "ipv4", "dns-priority")).unwrap(), -50);
+        assert_eq!(
+            <&str>::try_from(get(&s, "ipv6", "method")).unwrap(),
+            "disabled"
+        );
+        assert_eq!(
+            <&str>::try_from(get(&s, "connection", "interface-name")).unwrap(),
+            "mako-wg"
+        );
+        assert_eq!(
+            <&str>::try_from(get(&s, "connection", "type")).unwrap(),
+            "wireguard"
+        );
+        assert_eq!(
+            <&str>::try_from(get(&s, "connection", "id")).unwrap(),
+            "mako-de-fra-wg"
+        );
+    }
+
+    #[test]
+    fn wg_settings_peer_values() {
+        let s = settings();
+        assert_eq!(
+            <&str>::try_from(get(&s, "wireguard", "private-key")).unwrap(),
+            "privkey="
+        );
+        assert_eq!(u32::try_from(get(&s, "wireguard", "mtu")).unwrap(), 1350);
+        let peers = Vec::<HashMap<String, OwnedVariant>>::try_from(
+            get(&s, "wireguard", "peers").try_clone().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(peers.len(), 1);
+        let peer = &peers[0];
+        assert_eq!(<&str>::try_from(&peer["public-key"]).unwrap(), "serverpub=");
+        assert_eq!(
+            <&str>::try_from(&peer["endpoint"]).unwrap(),
+            "de-fra.prod.surfshark.com:51820"
+        );
+        assert_eq!(strings(&peer["allowed-ips"]), ["0.0.0.0/0"]);
+        assert_eq!(u32::try_from(&peer["persistent-keepalive"]).unwrap(), 25);
+        assert_eq!(
+            <&str>::try_from(get(&s, "ipv4", "method")).unwrap(),
+            "manual"
+        );
+        let addrs = Vec::<HashMap<String, OwnedVariant>>::try_from(
+            get(&s, "ipv4", "address-data").try_clone().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(addrs.len(), 1);
+        assert_eq!(<&str>::try_from(&addrs[0]["address"]).unwrap(), "10.14.0.2");
+        assert_eq!(u32::try_from(&addrs[0]["prefix"]).unwrap(), 16);
+    }
+
+    #[test]
+    fn dns_encoded_as_nm_u32() {
+        let s = settings();
+        let dns = get(&s, "ipv4", "dns");
+        assert_eq!(sig(dns), "au");
+        assert_eq!(
+            Vec::<u32>::try_from(dns.try_clone().unwrap()).unwrap(),
+            [
+                u32::from_ne_bytes([162, 252, 172, 57]),
+                u32::from_ne_bytes([149, 154, 159, 92])
+            ]
+        );
+    }
+
+    #[test]
+    fn wg_settings_dbus_types() {
+        let s = settings();
+        for (section, key, expected) in [
+            ("connection", "id", "s"),
+            ("connection", "uuid", "s"),
+            ("connection", "type", "s"),
+            ("connection", "interface-name", "s"),
+            ("connection", "autoconnect", "b"),
+            ("ipv4", "method", "s"),
+            ("ipv4", "dns", "au"),
+            ("ipv4", "address-data", "aa{sv}"),
+            ("ipv4", "dns-search", "as"),
+            ("ipv4", "dns-priority", "i"),
+            ("ipv6", "method", "s"),
+            ("wireguard", "private-key", "s"),
+            ("wireguard", "mtu", "u"),
+            ("wireguard", "peers", "aa{sv}"),
+        ] {
+            assert_eq!(sig(get(&s, section, key)), expected, "{section}.{key}");
+        }
+        let peers = Vec::<HashMap<String, OwnedVariant>>::try_from(
+            get(&s, "wireguard", "peers").try_clone().unwrap(),
+        )
+        .unwrap();
+        for (key, expected) in [
+            ("public-key", "s"),
+            ("endpoint", "s"),
+            ("allowed-ips", "as"),
+            ("persistent-keepalive", "u"),
+        ] {
+            assert_eq!(sig(&peers[0][key]), expected, "peer {key}");
+        }
+        let addrs = Vec::<HashMap<String, OwnedVariant>>::try_from(
+            get(&s, "ipv4", "address-data").try_clone().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sig(&addrs[0]["address"]), "s");
+        assert_eq!(sig(&addrs[0]["prefix"]), "u");
+    }
+
+    #[test]
+    fn settings_serialize_as_a_sa_sv() {
+        use zbus::wire::{Endian, serialized::Context};
+        assert_eq!(<Settings as zbus::Type>::SIGNATURE.to_string(), "a{sa{sv}}");
+        let ctxt = Context::new(Endian::Little, 0);
+        let data = zbus::wire::to_bytes(ctxt, &settings()).unwrap();
+        let (back, _): (Settings, _) = data.deserialize().unwrap();
+        assert_eq!(back.len(), settings().len());
+        assert_eq!(sig(get(&back, "ipv4", "dns")), "au");
+    }
+
+    #[test]
+    fn uuid_is_set_and_fresh_each_time() {
+        let a = settings();
+        let b = settings();
+        let ua = <&str>::try_from(get(&a, "connection", "uuid")).unwrap();
+        let ub = <&str>::try_from(get(&b, "connection", "uuid")).unwrap();
+        assert_eq!(ua.len(), 36);
+        assert_ne!(ua, ub);
+    }
+
+    #[test]
+    fn uuid_format_is_v4() {
+        assert_eq!(
+            format_uuid_v4([0xff; 16]),
+            "ffffffff-ffff-4fff-bfff-ffffffffffff"
+        );
+        assert_eq!(
+            format_uuid_v4([0; 16]),
+            "00000000-0000-4000-8000-000000000000"
+        );
+    }
+
+    #[test]
+    fn openvpn_is_not_supported_yet() {
+        let p = Profile::OpenVpn(OvpnProfile { name: "x".into() });
+        let err = nm_settings(&p).unwrap_err().to_string();
+        assert_eq!(err, "openvpn is not supported yet");
+    }
+
+    #[test]
+    fn bad_address_or_dns_is_an_error_without_secrets() {
+        for (address, dns) in [
+            ("10.14.0.2", "162.252.172.57"),
+            ("10.14.0.2/x", "162.252.172.57"),
+            ("10.14.0.2/16", "not-an-ip"),
+        ] {
+            let mut p = wg();
+            p.address = address.into();
+            p.dns = vec![dns.into()];
+            let err = nm_settings(&Profile::WireGuard(p)).unwrap_err();
+            assert!(!format!("{err:#}").contains("privkey"));
+        }
+    }
+
+    fn send_all(events: &[(u32, u32)]) -> Receiver<(u32, u32)> {
+        let (tx, rx) = mpsc::channel();
+        for e in events {
+            tx.send(*e).unwrap();
+        }
+        // keep the channel open so the test sees Timeout rather than a hang-up
+        std::mem::forget(tx);
+        rx
+    }
+
+    #[test]
+    fn wait_activation_ok() {
+        let rx = send_all(&[(1, 0), (2, 0)]);
+        assert_eq!(wait_activation(&rx, Duration::from_secs(1)), Ok(()));
+    }
+
+    #[test]
+    fn wait_activation_skips_intermediate_states() {
+        let rx = send_all(&[(0, 0), (1, 0), (3, 0), (2, 1)]);
+        assert_eq!(wait_activation(&rx, Duration::from_secs(1)), Ok(()));
+    }
+
+    #[test]
+    fn wait_activation_failed_reports_reason() {
+        let rx = send_all(&[(1, 0), (4, 9)]);
+        assert_eq!(
+            wait_activation(&rx, Duration::from_secs(1)),
+            Err(ConnectError::Failed {
+                reason: "no-secrets".into()
+            })
+        );
+        let rx = send_all(&[(4, 99)]);
+        assert_eq!(
+            wait_activation(&rx, Duration::from_secs(1)),
+            Err(ConnectError::Failed {
+                reason: "reason 99".into()
+            })
+        );
+    }
+
+    #[test]
+    fn wait_activation_times_out() {
+        let rx = send_all(&[]);
+        assert_eq!(
+            wait_activation(&rx, Duration::from_millis(10)),
+            Err(ConnectError::Timeout)
+        );
+    }
+
+    #[test]
+    fn wait_activation_times_out_when_only_intermediate_states_arrive() {
+        let rx = send_all(&[(1, 0)]);
+        assert_eq!(
+            wait_activation(&rx, Duration::from_millis(10)),
+            Err(ConnectError::Timeout)
+        );
+    }
+
+    #[test]
+    fn wait_activation_fails_when_listener_is_gone() {
+        let (tx, rx) = mpsc::channel::<(u32, u32)>();
+        drop(tx);
+        assert!(matches!(
+            wait_activation(&rx, Duration::from_secs(1)),
+            Err(ConnectError::Failed { .. })
+        ));
+    }
+
+    #[test]
+    fn reason_names_follow_nm_enum() {
+        let names = [
+            "unknown",
+            "none",
+            "user-disconnected",
+            "device-disconnected",
+            "service-stopped",
+            "ip-config-invalid",
+            "connect-timeout",
+            "service-start-timeout",
+            "service-start-failed",
+            "no-secrets",
+            "login-failed",
+            "connection-removed",
+            "dependency-failed",
+            "device-realize-failed",
+            "device-removed",
+        ];
+        for (n, name) in names.iter().enumerate() {
+            assert_eq!(reason_name(n as u32), *name);
+        }
+        assert_eq!(reason_name(15), "reason 15");
+    }
+
+    #[test]
+    fn finish_activation_deactivates_on_failure_and_timeout_only() {
+        let calls = std::cell::Cell::new(0);
+        let count = || calls.set(calls.get() + 1);
+
+        assert_eq!(finish_activation(Ok(()), count), Ok(()));
+        assert_eq!(calls.get(), 0);
+
+        let failed = ConnectError::Failed { reason: "x".into() };
+        assert_eq!(finish_activation(Err(failed.clone()), count), Err(failed));
+        assert_eq!(calls.get(), 1);
+
+        assert_eq!(
+            finish_activation(Err(ConnectError::Timeout), count),
+            Err(ConnectError::Timeout)
+        );
+        assert_eq!(calls.get(), 2);
+    }
+}
