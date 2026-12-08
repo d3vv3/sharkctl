@@ -3,6 +3,7 @@ pub mod backend;
 pub mod cli;
 pub mod openvpn;
 pub mod protocol;
+pub mod secrets;
 pub mod servers;
 pub mod store;
 pub mod time;
