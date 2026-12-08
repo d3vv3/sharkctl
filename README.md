@@ -10,13 +10,6 @@ sharkctl logs in to your Surfshark account, picks a server and hands the connect
 
 It used to be called mako. If you used mako before, sharkctl picks up your old setup on its own. See "Upgrading from mako" below.
 
-## What you need
-
-- Linux with NetworkManager
-- NetworkManager-openvpn, if you want OpenVPN (tested with 1.12.5 on Fedora 45)
-- WireGuard support, in the kernel or in NetworkManager
-- A Surfshark account
-
 ## Install
 
 sharkctl only runs on Linux for now. There's no macOS or Windows build.
@@ -48,6 +41,13 @@ sha256sum -c SHA256SUMS --ignore-missing
 ```
 cargo install --path .
 ```
+
+## What you need
+
+- Linux with NetworkManager
+- NetworkManager-openvpn, if you want OpenVPN (tested with 1.12.5 on Fedora 45)
+- WireGuard support, in the kernel or in NetworkManager
+- A Surfshark account
 
 ## Log in
 
