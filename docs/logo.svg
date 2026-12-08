@@ -1,24 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img" aria-label="sharkctl logo">
   <title>sharkctl</title>
-  <defs>
-    <clipPath id="screen">
-      <rect x="20" y="52" width="200" height="148" rx="4"/>
-    </clipPath>
-  </defs>
-  <!-- terminal window -->
-  <rect x="12" y="24" width="216" height="184" rx="20" fill="#0b2540"/>
-  <rect x="12" y="24" width="216" height="184" rx="20" fill="none" stroke="#2ec4b6" stroke-width="4"/>
-  <circle cx="36" cy="40" r="5" fill="#ff6b6b"/>
-  <circle cx="52" cy="40" r="5" fill="#ffd166"/>
-  <circle cx="68" cy="40" r="5" fill="#06d6a0"/>
-  <!-- prompt -->
-  <text x="34" y="98" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="34" font-weight="700" fill="#06d6a0">&gt;_</text>
-  <g clip-path="url(#screen)">
-    <!-- shark fin -->
-    <path d="M118 168 C130 132 150 104 182 86 C172 112 170 140 178 168 Z" fill="#e6f1ff"/>
-    <path d="M150 168 C156 140 166 118 182 86 C172 112 170 140 178 168 Z" fill="#b8c9de"/>
-    <!-- waves -->
-    <path d="M20 166 q15 -10 30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 V200 H20 Z" fill="#2ec4b6"/>
-    <path d="M20 180 q15 -10 30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 V200 H20 Z" fill="#1b8a9e"/>
-  </g>
+  <rect x="16" y="16" width="208" height="208" rx="28" fill="#000"/>
+  <path fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round" d="M178 164 C172 124 150 90 114 66 C100 57 86 58 86 70 C86 77 89 83 92 90 L96 100 L110 106 L98 113 L101 124 L113 130 L100 136 C96 150 86 158 64 164 Z"/>
+  <rect x="44" y="188" width="44" height="12" rx="2" fill="#bdbdbd"/>
 </svg>

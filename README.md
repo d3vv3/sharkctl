@@ -4,18 +4,18 @@
 
 <h1 align="center">sharkctl</h1>
 
-<p align="center">A command-line client for Surfshark VPN on Linux.</p>
+<p align="center">Surfshark VPN from the terminal, on Linux.</p>
 
-sharkctl is a command-line client for Surfshark VPN. It logs in to your account, picks a server, and hands the connection to NetworkManager. It supports WireGuard and OpenVPN (UDP and TCP).
+sharkctl logs in to your Surfshark account, picks a server and hands the connection to NetworkManager. No official app needed. It does WireGuard and OpenVPN, over UDP or TCP.
 
-sharkctl was formerly called mako. Its old directories and connections are picked up automatically (see Upgrading).
+It used to be called mako. If you used mako before, sharkctl picks up your old setup on its own. See "Upgrading from mako" below.
 
-## Requirements
+## What you need
 
-- Linux with NetworkManager.
-- A recent NetworkManager-openvpn (tested with the Fedora 45 package, 1.12.5).
-- WireGuard support in the kernel or in NetworkManager.
-- A Surfshark account.
+- Linux with NetworkManager
+- NetworkManager-openvpn, if you want OpenVPN (tested with 1.12.5 on Fedora 45)
+- WireGuard support, in the kernel or in NetworkManager
+- A Surfshark account
 
 ## Install
 
@@ -23,123 +23,129 @@ sharkctl was formerly called mako. Its old directories and connections are picke
 cargo install --path .
 ```
 
-## Login
+## Log in
 
 ```
-sharkctl login          # email, password, then the 2FA code if your account has one
-sharkctl login --code   # shows a code; approve it in another logged-in Surfshark app or site
+sharkctl login          # email and password, then your 2FA code if you use one
+sharkctl login --code   # prints a code, approve it in the Surfshark app or website
 ```
 
-## Commands
+Your password is never saved.
+
+## Use it
 
 ```
-sharkctl login                         # log in
-sharkctl logout                        # forget the session
-sharkctl whoami                        # email, service credentials, WireGuard key expiry
-sharkctl locations --country de        # list servers (also --city, --type, --p2p, --protocol, --sort, --json)
-sharkctl fetch                         # write WireGuard and OpenVPN config files for use outside sharkctl
-sharkctl connect de                    # connect to the best server in Germany
-sharkctl connect de-fra --protocol openvpn-tcp
-sharkctl connect --cleanweb            # reconnect to the last target with CleanWeb DNS
-sharkctl status                        # connection state and details (--json for scripts)
-sharkctl disconnect                    # drop the sharkctl connection
-sharkctl key show                      # public key and expiry
-sharkctl key rotate                    # make and register a new WireGuard key
-sharkctl config get mtu                # read a setting
-sharkctl config set mtu 1280           # change a setting
-sharkctl completions zsh               # shell completions (bash, zsh, fish)
+sharkctl connect de                              # best server in Germany
+sharkctl connect de-fra --protocol openvpn-tcp   # a specific server over OpenVPN
+sharkctl connect                                 # same place as last time
+sharkctl status                                  # what you're connected to, and your IP
+sharkctl disconnect
+
+sharkctl locations --country de                  # list servers
+sharkctl whoami                                  # who you're logged in as
+sharkctl logout
 ```
 
-`key rotate` does not touch configs written by `sharkctl fetch`; run `sharkctl fetch` again to give them the new key.
+A few more:
 
-Settings: `default-protocol`, `cleanweb`, `home-country`, `api-base-url`, `mtu`.
+```
+sharkctl fetch                   # write WireGuard and OpenVPN config files for other tools
+sharkctl key show                # your WireGuard public key and when it expires
+sharkctl key rotate              # make a new WireGuard key
+sharkctl config set mtu 1280     # change a setting
+sharkctl completions zsh         # shell completions (bash, zsh, fish)
+```
 
-With no target, `connect` uses the last target, then `home-country`.
+Settings you can change: default-protocol, cleanweb, home-country, api-base-url and mtu.
 
-`--protocol openvpn` on `locations` and `fetch` covers both UDP and TCP. `connect` takes `openvpn-udp` or `openvpn-tcp`.
+Some notes:
 
-## Locations output
+- With no target, connect goes back to the last place you used. If there isn't one, it uses your home country.
+- `--cleanweb` switches to Surfshark's ad-blocking DNS.
+- On locations and fetch, `--protocol openvpn` means both UDP and TCP. Connect wants `openvpn-udp` or `openvpn-tcp`.
+- After key rotate, run fetch again. Config files from an earlier fetch still have the old key.
+- locations and status take `--json` for scripts.
 
-`sharkctl locations` prints plain columns: Name, Country, City, Type, Load and Protocols. Columns are separated by two spaces and Load is right-aligned. The header is bold only when the output is a terminal and `NO_COLOR` is unset or empty. Piped output has no escape codes. `--json` is unchanged.
+## How sharkctl picks a server
 
-## Ctrl-C during connect
+It tries these in order and stops at the first match. Case doesn't matter.
 
-- Early on (looking up the server, calling the API), Ctrl-C exits at once with code 130.
-- Once sharkctl starts changing connections, the first Ctrl-C prints `cancelling...`. sharkctl removes the half-made connection and exits with 130: `sharkctl: connect cancelled - not connected to the VPN`. If the cleanup fails, the message ends with `run sharkctl disconnect`.
-- A second Ctrl-C exits at once. A sharkctl connection may be left, so run `sharkctl disconnect`.
-- After the connection is activated, a Ctrl-C exits with 130 and the VPN stays up. Run `sharkctl disconnect` to stop it.
+1. Short name, like `de-fra`
+2. Full hostname, like `de-fra.prod.surfshark.com`
+3. Country code, like `de`
+4. Start of a short name, like `uk`
+5. City, like `frankfurt`
+6. Country, like `germany`
 
-## How a target is chosen
+If more than one server matches, it takes the least busy one. It prefers regular servers. Static servers only get picked if you name them, and obfuscated ones come last.
 
-sharkctl tries these in order and stops at the first match:
+## Ctrl-C while connecting
 
-1. Short name, like `de-fra`.
-2. Full hostname, like `de-fra.prod.surfshark.com`.
-3. Country code, like `de`.
-4. Prefix of the short name, like `uk`.
-5. City, like `frankfurt`.
-6. Country, like `germany`.
+- Before anything changes on your machine, sharkctl just exits.
+- Once it starts setting up the connection, it removes the half-made connection and tells you you're not connected.
+- If you press Ctrl-C again, it stops right away. A connection may be left behind, so run `sharkctl disconnect`.
+- If the VPN is already up, Ctrl-C leaves it up. Use disconnect to stop it.
 
-Matching ignores case. If several servers match, sharkctl takes the one with the lowest load. Regular servers come before static ones. Obfuscated servers come last. A static server is used when you name it (steps 1 and 2).
+## Where things are stored
 
-## Files
-
-| Path | What |
+| Path | What's in it |
 | --- | --- |
 | `~/.config/sharkctl/config.toml` | settings |
-| `~/.local/state/sharkctl/session.json` | last target and connection info, no secrets (mode 0600) |
+| `~/.local/state/sharkctl/session.json` | last target and connection info, no secrets |
 | `~/.cache/sharkctl/servers.json` | cached server list |
-| `~/.cert/sharkctl/` | OpenVPN CA and tls-auth key |
-| `~/.local/share/sharkctl/configs/` | output of `sharkctl fetch` |
+| `~/.cert/sharkctl/` | OpenVPN certificate files |
+| `~/.local/share/sharkctl/configs/` | files written by fetch |
 
-The CA and tls-auth files live in `~/.cert` so SELinux lets NetworkManager read them.
+The OpenVPN certificate files are in `~/.cert` because SELinux on Fedora lets NetworkManager read from there.
 
-Set `SHARKCTL_HOME` to move all of these under one directory.
+Set `SHARKCTL_HOME` if you want everything under one directory.
 
-## Security
+## Secrets and the keyring
 
-- Your account password is never stored.
-- The login tokens, the WireGuard private key and the OpenVPN service credentials are kept in the system keyring (see below), not in `session.json`.
-- Secrets go to NetworkManager over D-Bus. They never appear on a command line.
-- Connections are volatile. They are never written to `/etc/NetworkManager` and disappear when NetworkManager restarts.
-- `sharkctl key show` never prints the private key.
-- `sharkctl fetch` writes the WireGuard private key into the `.conf` files (mode 0600) under `~/.local/share/sharkctl/configs/wireguard`. Keep them private.
+Your login tokens, WireGuard private key and OpenVPN credentials go in your system keyring. That's GNOME Keyring or anything else that speaks the Secret Service API. sharkctl doesn't keep them in its own files, and they never show up on a command line. sharkctl hands them to NetworkManager over D-Bus.
 
-## Keyring
+If the keyring is locked, sharkctl asks you to unlock it. That only works in a desktop session. Over SSH it fails right away with an error that tells you to unlock it. There's no fallback to a plain file. That's on purpose.
 
-sharkctl stores its secrets in the Secret Service keyring (the `default` collection, which is the `login` keyring in GNOME Keyring). There is one item per state directory, labelled `sharkctl session secrets`, with the attributes `application = sharkctl` and `state-dir`. It holds the login tokens, the WireGuard private key and the OpenVPN service credentials. `session.json` keeps only the last target and the connection info.
+Some commands work without the keyring:
 
-There is no plain-file fallback.
+- disconnect, locations, config and completions don't need it.
+- fetch only needs it for the WireGuard configs.
+- status still shows the connection. It skips the IP check and prints a warning.
 
-- If the keyring is unavailable or locked, commands that need secrets fail with `cannot use the system keyring (<reason>) - unlock it, e.g. by logging in to the desktop, and retry`.
-- With a desktop session (`WAYLAND_DISPLAY` or `DISPLAY` is set), sharkctl asks the keyring to unlock. Without one, for example over SSH, it fails at once.
-- `disconnect` never needs the keyring. Neither do `locations`, `config`, `completions` and `fetch --protocol openvpn`.
-- `status` without the keyring prints the connection info, warns `keyring unavailable - skipping IP check` and exits 0.
+Connections only live in memory. NetworkManager never writes them to disk.
 
-Upgrading from v1: the first command that needs secrets moves them from `session.json` to the keyring and prints `moved secrets from session.json to the system keyring`. If the keyring fails, `session.json` is left as it was. Until the move, `status` skips the IP check and tells you to run `sharkctl whoami`.
+One thing to know: fetch writes your WireGuard private key into the .conf files it creates. They're only readable by you, but keep them private.
 
-If the item is corrupt, sharkctl says so and prints the command with the real state directory. Remove it and log in again:
+If the keyring entry ever gets corrupted, sharkctl tells you and prints the command to remove it. It looks like this:
 
 ```
 secret-tool clear application sharkctl state-dir <path>
 ```
 
+Then log in again.
+
 ## Upgrading from mako
 
-On the first run without `SHARKCTL_HOME`, sharkctl moves the old `mako` directories (config, state, cache, data and `~/.cert/mako`) to their `sharkctl` names and prints a line for each. A directory is only moved if the new one does not exist yet; nothing is merged or overwritten. If a move fails, sharkctl warns and carries on with the new directory. `MAKO_HOME` is no longer read. Use `SHARKCTL_HOME` instead, and move the old directory yourself. Connections named `mako-*` that an older version started are still found by `status` and stopped by `disconnect` and by the next `connect`.
+The first time you run sharkctl, it moves your old mako folders to the new names and prints a line for each one. It never overwrites anything. If a sharkctl folder already exists, the old one stays where it is. If a move fails, you get a warning telling you to move it by hand.
 
-## Polkit
+Your secrets move into the keyring the first time you run a command that needs them, like whoami. Until then, status skips the IP check and tells you to run whoami.
 
-sharkctl asks NetworkManager to add and activate connections. If your user is in the `wheel` group, polkit allows this without a password prompt. Other users may get a prompt.
+VPN connections started by mako still show up in status, and disconnect still stops them.
 
-## Known limits
+`MAKO_HOME` isn't read anymore. Use `SHARKCTL_HOME`.
 
-- IPv4 only.
-- No IKEv2.
-- No kill switch.
-- No multi-hop.
-- Old WireGuard keys are not removed from your Surfshark account.
+## Permissions
+
+sharkctl asks NetworkManager to create and start connections. If you're in the wheel group, that works without a password prompt. Other users might get one.
+
+## What it doesn't do
+
+- IPv6
+- IKEv2
+- Kill switch
+- Multi-hop
+- Clean up old WireGuard keys on your Surfshark account
 
 ## License
 
-MIT, see [LICENSE](LICENSE). sharkctl is not affiliated with Surfshark.
+MIT, see [LICENSE](LICENSE). sharkctl isn't affiliated with Surfshark.
