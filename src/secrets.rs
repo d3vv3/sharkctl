@@ -5,7 +5,9 @@ use std::collections::HashMap;
 #[cfg(debug_assertions)]
 use std::{fmt, fs, io, path::PathBuf};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
+#[cfg(debug_assertions)]
+use anyhow::anyhow;
 use secret_service::{
     EncryptionType, Error as SsError,
     blocking::{Collection, Item, SecretService},
@@ -109,7 +111,7 @@ impl SecretStore for KeyringStore {
 
     fn set(&self, secret: &str) -> Result<()> {
         let stored = self.with_collection(true, |c| {
-            c.create_item(
+            let created = c.create_item(
                 LABEL,
                 self.attributes(),
                 secret.as_bytes(),
@@ -119,10 +121,11 @@ impl SecretStore for KeyringStore {
             // replace should leave one item; keep the one we wrote and drop any others
             let mut kept = false;
             for item in c.search_items(self.attributes())? {
-                if !kept && item.get_secret()? == secret.as_bytes() {
+                if item.item_path == created.item_path {
                     kept = true;
                 } else {
-                    item.delete()?;
+                    // the write succeeded, a leftover duplicate is not worth failing for
+                    let _ = item.delete();
                 }
             }
             Ok(kept)
@@ -130,7 +133,7 @@ impl SecretStore for KeyringStore {
         if stored {
             Ok(())
         } else {
-            Err(anyhow!("the system keyring did not keep the secret"))
+            Err(SecretError::Unavailable("secret not stored".into()).into())
         }
     }
 
@@ -229,9 +232,11 @@ pub fn open_store(paths: &Paths, secrets_file: Option<&str>) -> Result<Box<dyn S
 mod tests {
     use super::*;
     use crate::store::Paths;
+    #[cfg(debug_assertions)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    #[cfg(debug_assertions)]
     fn file_store_roundtrip_0600_and_delete_missing_ok() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("secrets");
@@ -249,6 +254,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn open_store_uses_file_only_when_given() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::under(dir.path());
@@ -325,6 +331,13 @@ mod tests {
         }
     }
 
+    /// How many keyring items match the store's attributes.
+    fn matching_items(store: &KeyringStore) -> usize {
+        let service = SecretService::connect(EncryptionType::Dh).unwrap();
+        let collection = service.get_default_collection().unwrap();
+        collection.search_items(store.attributes()).unwrap().len()
+    }
+
     #[test]
     #[ignore = "uses the real system keyring; run by hand"]
     fn keyring_roundtrip_real() {
@@ -335,6 +348,7 @@ mod tests {
         store.set("first").unwrap();
         assert_eq!(store.get(true).unwrap().as_deref(), Some("first"));
         store.set("second").unwrap();
+        assert_eq!(matching_items(&store), 1);
         assert_eq!(store.get(false).unwrap().as_deref(), Some("second"));
         store.delete().unwrap();
         assert_eq!(store.get(true).unwrap(), None);
