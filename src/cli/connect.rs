@@ -130,6 +130,7 @@ mod tests {
         api::Api,
         backend::OvpnProfile,
         backend::{ActiveInfo, Profile, nm::ConnectError},
+        secrets::FileStore,
         store::{Paths, ServiceCredentials, Tokens, WgKey},
     };
 
@@ -210,7 +211,10 @@ mod tests {
         let ctx = Ctx {
             paths: Paths::under(dir.path()),
             config: Config::default(),
+            loaded: session.clone(),
             session,
+            store: Box::new(FileStore::new(dir.path().join("secrets"))),
+            secrets_loaded: true,
             api: Api::new(&server.url(), Some(tokens)).unwrap(),
         };
         (dir, ctx)

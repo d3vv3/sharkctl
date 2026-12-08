@@ -1,11 +1,11 @@
+#![cfg(debug_assertions)]
+
 use std::process::Command;
 
 #[test]
 fn help_lists_all_commands() {
-    let out = Command::new(env!("CARGO_BIN_EXE_mako"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let out = bin(home.path()).arg("--help").output().unwrap();
     let stdout = String::from_utf8(out.stdout).unwrap();
     let listed: Vec<&str> = stdout
         .lines()
@@ -31,12 +31,22 @@ fn help_lists_all_commands() {
     }
 }
 
+/// Where the binary keeps secrets in these tests; a seam that is missed fails on the missing
+/// session bus instead of reaching the real keyring.
+fn secrets_file(home: &std::path::Path) -> std::path::PathBuf {
+    home.join("secrets.json")
+}
+
+fn bin(home: &std::path::Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_mako"));
+    cmd.env("MAKO_HOME", home)
+        .env("MAKO_SECRETS_FILE", secrets_file(home))
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+    cmd
+}
+
 fn mako(home: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_mako"))
-        .args(args)
-        .env("MAKO_HOME", home)
-        .output()
-        .unwrap()
+    bin(home).args(args).output().unwrap()
 }
 
 #[test]
@@ -110,7 +120,7 @@ fn empty_mako_home_is_treated_as_unset() {
     let cwd = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_mako"))
+    let out = bin(home.path())
         .args(["config", "set", "mtu", "1280"])
         .env("MAKO_HOME", "")
         .env("HOME", home.path())
@@ -125,9 +135,11 @@ fn empty_mako_home_is_treated_as_unset() {
 }
 
 const SESSION_KEY: &str = "pub=";
+const SECRETS: &str = r#"{"tokens":{"token":"t","renewToken":"r"},"wg_key":{"private_key":"priv=","public_key":"pub=","expires_at":null},"service_credentials":null}"#;
 
-fn session_json(home: &std::path::Path) -> serde_json::Value {
-    let text = std::fs::read_to_string(home.join("state/session.json")).unwrap();
+/// The keyring item of `home` (the test secrets file).
+fn secrets_json(home: &std::path::Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(secrets_file(home)).unwrap();
     serde_json::from_str(&text).unwrap()
 }
 
@@ -165,27 +177,30 @@ fn key_show_without_key_explains() {
 }
 
 #[test]
-fn read_only_command_leaves_session_file_untouched() {
+fn read_only_command_leaves_session_and_secrets_untouched() {
     use std::os::unix::fs::MetadataExt;
     let server = key_server();
     let home = fetch_home(&server);
     login(home.path());
-    let file = home.path().join("state/session.json");
-    let before = (
-        std::fs::read(&file).unwrap(),
-        std::fs::metadata(&file).unwrap(),
-    );
+    let state = home.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("session.json"), r#"{"last_target":"de"}"#).unwrap();
+    let files = [state.join("session.json"), secrets_file(home.path())];
+    let snapshot = || -> Vec<_> {
+        files
+            .iter()
+            .map(|f| {
+                let meta = std::fs::metadata(f).unwrap();
+                (std::fs::read(f).unwrap(), meta.ino(), meta.mtime_nsec())
+            })
+            .collect()
+    };
+    let before = snapshot();
 
     let out = mako(home.path(), &["key", "show"]);
 
     assert!(out.status.success(), "{}", stderr(&out));
-    let after = (
-        std::fs::read(&file).unwrap(),
-        std::fs::metadata(&file).unwrap(),
-    );
-    assert_eq!(before.0, after.0);
-    assert_eq!(before.1.ino(), after.1.ino());
-    assert_eq!(before.1.mtime_nsec(), after.1.mtime_nsec());
+    assert_eq!(before, snapshot());
 }
 
 #[test]
@@ -196,6 +211,7 @@ fn read_only_command_without_login_creates_no_session_file() {
 
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(!home.path().join("state/session.json").exists());
+    assert!(!secrets_file(home.path()).exists());
 }
 
 #[test]
@@ -218,7 +234,7 @@ fn key_rotate_replaces_the_key() {
 
     assert!(out.status.success(), "{}", stderr(&out));
     register.assert();
-    let key = &session_json(home.path())["wg_key"];
+    let key = &secrets_json(home.path())["wg_key"];
     let new_public = key["public_key"].as_str().unwrap();
     assert_ne!(new_public, SESSION_KEY);
     assert_ne!(key["private_key"], "priv=");
@@ -272,7 +288,7 @@ fn key_rotate_failed_register_keeps_old_key() {
     let out = mako(home.path(), &["key", "rotate"]);
 
     assert_eq!(out.status.code(), Some(1));
-    let key = &session_json(home.path())["wg_key"];
+    let key = &secrets_json(home.path())["wg_key"];
     assert_eq!(key["public_key"], SESSION_KEY);
     assert_eq!(key["private_key"], "priv=");
 }
@@ -306,10 +322,9 @@ fn locations(args: &[&str]) -> std::process::Output {
         format!("api-base-url = \"{}\"\n", server.url()),
     )
     .unwrap();
-    Command::new(env!("CARGO_BIN_EXE_mako"))
+    bin(home.path())
         .arg("locations")
         .args(args)
-        .env("MAKO_HOME", home.path())
         .output()
         .unwrap()
 }
@@ -395,12 +410,7 @@ fn clusters_server() -> mockito::ServerGuard {
 }
 
 fn fetch(home: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_mako"))
-        .arg("fetch")
-        .args(args)
-        .env("MAKO_HOME", home)
-        .output()
-        .unwrap()
+    bin(home).arg("fetch").args(args).output().unwrap()
 }
 
 fn count(dir: &std::path::Path, ext: &str) -> usize {
@@ -526,13 +536,7 @@ fn fetch_wireguard_writes_private_confs() {
         .with_body(r#"{"expiresAt":"2099-01-01T00:00:00Z"}"#)
         .create();
     let home = fetch_home(&server);
-    let state = home.path().join("state");
-    std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(
-        state.join("session.json"),
-        r#"{"tokens":{"token":"t","renewToken":"r"},"wg_key":{"private_key":"priv=","public_key":"pub=","expires_at":null}}"#,
-    )
-    .unwrap();
+    login(home.path());
     let wg_total = serde_json::from_str::<Vec<serde_json::Value>>(CLUSTERS)
         .unwrap()
         .iter()
@@ -571,14 +575,9 @@ fn cluster_json(host: &str) -> String {
     )
 }
 
+/// Seeds the secret store with a logged-in session that has a WireGuard key.
 fn login(home: &std::path::Path) {
-    let state = home.join("state");
-    std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(
-        state.join("session.json"),
-        r#"{"tokens":{"token":"t","renewToken":"r"},"wg_key":{"private_key":"priv=","public_key":"pub=","expires_at":null}}"#,
-    )
-    .unwrap();
+    std::fs::write(secrets_file(home), SECRETS).unwrap();
 }
 
 #[test]
@@ -696,9 +695,8 @@ fn fetch_wireguard_ignores_clusters_without_a_hostname() {
 #[test]
 fn closed_pipe_exits_quietly() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mako"))
+    let mut child = bin(home.path())
         .args(["completions", "zsh"])
-        .env("MAKO_HOME", home.path())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -710,4 +708,89 @@ fn closed_pipe_exits_quietly() {
     let err = stderr(&out);
     assert!(!err.contains("panicked"), "{err}");
     assert!(!err.contains("Broken pipe"), "{err}");
+}
+
+#[test]
+fn renew_rejected_persists_cleared_tokens_e2e() {
+    let mut server = key_server();
+    server
+        .mock("GET", "/v1/account/users/me")
+        .with_status(401)
+        .create();
+    server
+        .mock("POST", "/v1/auth/renew")
+        .with_status(401)
+        .create();
+    let home = fetch_home(&server);
+    login(home.path());
+
+    let out = mako(home.path(), &["whoami"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    let secrets = secrets_json(home.path());
+    assert!(secrets["tokens"].is_null(), "{secrets}");
+    assert_eq!(secrets["wg_key"]["public_key"], SESSION_KEY);
+    assert!(!home.path().join("state/session.json").exists());
+}
+
+#[test]
+fn status_without_keyring_skips_ip_check() {
+    let mut server = key_server();
+    let ip = server
+        .mock("GET", "/v1/server/user")
+        .with_status(200)
+        .with_body("{}")
+        .expect(0)
+        .create();
+    let home = fetch_home(&server);
+    // a directory cannot be read as the secrets file, which stands in for a missing keyring
+    let broken = home.path().join("broken");
+    std::fs::create_dir_all(&broken).unwrap();
+
+    let out = bin(home.path())
+        .arg("status")
+        .env("MAKO_SECRETS_FILE", &broken)
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("skipping IP check"),
+        "{}",
+        stderr(&out)
+    );
+    ip.assert();
+    assert!(!home.path().join("state/session.json").exists());
+}
+
+#[test]
+fn key_show_migrates_v1_session_file() {
+    let server = key_server();
+    let home = fetch_home(&server);
+    let state = home.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("session.json"),
+        format!(
+            r#"{{"last_target":"de",{}}}"#,
+            &SECRETS[1..SECRETS.len() - 1]
+        ),
+    )
+    .unwrap();
+
+    let out = mako(home.path(), &["key", "show"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stderr(&out),
+        "moved secrets from session.json to the system keyring\n"
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains(SESSION_KEY));
+    assert_eq!(secrets_json(home.path())["wg_key"]["private_key"], "priv=");
+    let text = std::fs::read_to_string(state.join("session.json")).unwrap();
+    assert!(
+        !text.contains("priv=") && !text.contains("renewToken"),
+        "{text}"
+    );
+    assert!(text.contains("last_target"), "{text}");
 }

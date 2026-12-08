@@ -4,6 +4,7 @@ use clap_complete::Shell;
 use crate::{
     api::{Api, update_session},
     protocol::Protocol,
+    secrets::{SecretStore, may_prompt, open_store},
     servers::Filter,
     store::{Config, Paths, Session},
 };
@@ -20,6 +21,7 @@ mod logout;
 mod status;
 mod whoami;
 
+pub use crate::store::SecretNeed;
 pub use login::{code_login_flow, login_flow};
 pub use logout::wipe_login;
 pub use whoami::render_whoami;
@@ -142,55 +144,94 @@ pub enum ConnectProtocol {
     OpenvpnTcp,
 }
 
+/// What a command needs from the secret store; `None` means it never touches secrets.
+/// `fetch` only needs them for WireGuard.
+pub fn need_for(cmd: &Command) -> Option<SecretNeed> {
+    match cmd {
+        Command::Login { .. }
+        | Command::Logout
+        | Command::Whoami
+        | Command::Connect { .. }
+        | Command::Key { .. } => Some(SecretNeed::Required),
+        Command::Fetch { protocol, .. } => {
+            (*protocol != FetchProtocol::Openvpn).then_some(SecretNeed::Required)
+        }
+        Command::Status { .. } => Some(SecretNeed::Optional),
+        Command::Disconnect
+        | Command::Locations { .. }
+        | Command::Config { .. }
+        | Command::Completions { .. } => None,
+    }
+}
+
 /// Everything a command needs: local state plus an API client that shares its tokens.
 pub struct Ctx {
     pub paths: Paths,
     pub config: Config,
     pub session: Session,
+    /// The session as loaded or last saved; `save` writes only what differs from it.
+    pub loaded: Session,
+    pub store: Box<dyn SecretStore>,
+    /// False when no secrets were read (never-mode, or an optional load that failed): then
+    /// only the public file is written.
+    pub secrets_loaded: bool,
     pub api: Api,
 }
 
 impl Ctx {
-    pub fn load() -> anyhow::Result<Ctx> {
+    pub fn load(need: Option<SecretNeed>) -> anyhow::Result<Ctx> {
         let paths = Paths::discover()?;
         let config = Config::load(&paths)?;
-        let session = Session::load(&paths)?;
+        let store = open_store(&paths, std::env::var("MAKO_SECRETS_FILE").ok().as_deref())?;
+        let (session, secrets_loaded) = match need {
+            Some(need) => {
+                let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+                let display = std::env::var("DISPLAY").ok();
+                let prompt = may_prompt(wayland.as_deref(), display.as_deref());
+                Session::load(&paths, &*store, need, prompt)?
+            }
+            None => (Session::load_public(&paths)?, false),
+        };
         let api = Api::new(&config.api_base_url, session.tokens.clone())?;
         Ok(Ctx {
             paths,
             config,
+            loaded: session.clone(),
             session,
+            store,
+            secrets_loaded,
             api,
         })
     }
 
+    /// Writes what changed since the load, secrets first. An unchanged session is not
+    /// written, so a read-only command cannot overwrite what a concurrent command saved.
     pub fn save(&mut self) -> anyhow::Result<()> {
         update_session(&self.api, &mut self.session);
-        self.session.save(&self.paths)
+        self.session
+            .save(&self.paths, &*self.store, &self.loaded, self.secrets_loaded)?;
+        self.loaded = self.session.clone();
+        Ok(())
     }
 }
 
 /// Runs `f`, then saves the session even when `f` failed (tokens may have been renewed).
-/// An unchanged session is not written, so a read-only command cannot overwrite what a
-/// concurrent command saved meanwhile.
-fn with_ctx(f: impl FnOnce(&mut Ctx) -> anyhow::Result<()>) -> anyhow::Result<()> {
-    let mut ctx = Ctx::load()?;
-    let loaded = ctx.session.clone();
+fn with_ctx(
+    need: Option<SecretNeed>,
+    f: impl FnOnce(&mut Ctx) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut ctx = Ctx::load(need)?;
     let result = f(&mut ctx);
-    update_session(&ctx.api, &mut ctx.session);
-    let saved = if ctx.session == loaded {
-        Ok(())
-    } else {
-        ctx.session.save(&ctx.paths)
-    };
+    let saved = ctx.save();
     result.and(saved)
 }
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
+    let need = need_for(&cli.command);
     match cli.command {
-        Command::Login { code } => with_ctx(|c| login::run(c, code)),
-        Command::Logout => with_ctx(logout::run),
-        Command::Whoami => with_ctx(whoami::run),
+        Command::Login { code } => with_ctx(need, |c| login::run(c, code)),
+        Command::Logout => with_ctx(need, logout::run),
+        Command::Whoami => with_ctx(need, whoami::run),
         Command::Locations {
             country,
             city,
@@ -216,18 +257,54 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             target,
             protocol,
             cleanweb,
-        } => with_ctx(|c| connect::run(c, target, protocol, cleanweb)),
-        Command::Fetch { protocol, force } => with_ctx(|c| fetch::run(c, protocol, force)),
-        Command::Disconnect => with_ctx(disconnect::run),
-        Command::Status { json } => with_ctx(|c| status::run(c, json)),
+        } => with_ctx(need, |c| connect::run(c, target, protocol, cleanweb)),
+        Command::Fetch { protocol, force } => with_ctx(need, |c| fetch::run(c, protocol, force)),
+        Command::Disconnect => disconnect::run(),
+        Command::Status { json } => with_ctx(need, |c| status::run(c, json)),
         Command::Key { action } => match action {
-            KeyAction::Show => with_ctx(key::show),
-            KeyAction::Rotate => with_ctx(key::rotate),
+            KeyAction::Show => with_ctx(need, key::show),
+            KeyAction::Rotate => with_ctx(need, key::rotate),
         },
         Command::Config { action } => config::run(action),
         Command::Completions { shell } => {
             completions::run(shell);
             Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn need(args: &[&str]) -> Option<SecretNeed> {
+        let cli = Cli::try_parse_from(std::iter::once("mako").chain(args.iter().copied()));
+        need_for(&cli.unwrap().command)
+    }
+
+    #[test]
+    fn need_for_table() {
+        use SecretNeed::{Optional, Required};
+        for (args, want) in [
+            (&["disconnect"][..], None),
+            (&["status"], Some(Optional)),
+            (&["status", "--json"], Some(Optional)),
+            (&["fetch", "--protocol", "openvpn"], None),
+            (&["fetch", "--protocol", "wireguard"], Some(Required)),
+            (&["fetch", "--protocol", "all"], Some(Required)),
+            (&["fetch"], Some(Required)),
+            (&["login"], Some(Required)),
+            (&["login", "--code"], Some(Required)),
+            (&["logout"], Some(Required)),
+            (&["whoami"], Some(Required)),
+            (&["connect", "de"], Some(Required)),
+            (&["key", "show"], Some(Required)),
+            (&["key", "rotate"], Some(Required)),
+            (&["locations"], None),
+            (&["config", "get", "mtu"], None),
+            (&["completions", "zsh"], None),
+        ] {
+            assert_eq!(need(args), want, "{args:?}");
         }
     }
 }

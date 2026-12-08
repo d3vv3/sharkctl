@@ -1,3 +1,5 @@
+#![cfg(debug_assertions)]
+
 use std::time::{Duration, Instant};
 
 use mako::{
@@ -5,7 +7,8 @@ use mako::{
         Api, ApiError,
         auth::{LoginCode, LoginOutcome, expiry_deadline, poll_until},
     },
-    cli::{Ctx, code_login_flow, login_flow, render_whoami, wipe_login},
+    cli::{Ctx, SecretNeed, code_login_flow, login_flow, render_whoami, wipe_login},
+    secrets::FileStore,
     store::{Config, Paths, ServiceCredentials, Session, Tokens, WgKey},
     time::parse_rfc3339,
 };
@@ -38,8 +41,19 @@ fn ctx(server: &Server) -> (tempfile::TempDir, Ctx) {
         api: Api::new(&config.api_base_url, None).unwrap(),
         config,
         session: Session::default(),
+        loaded: Session::default(),
+        store: Box::new(FileStore::new(dir.path().join("secrets.json"))),
+        secrets_loaded: true,
     };
     (dir, ctx)
+}
+
+/// The session as the next command would load it, secrets from the store.
+fn reload(ctx: &Ctx) -> Session {
+    let (session, loaded) =
+        Session::load(&ctx.paths, &*ctx.store, SecretNeed::Required, false).unwrap();
+    assert!(loaded);
+    session
 }
 
 #[test]
@@ -196,7 +210,7 @@ fn login_flow_with_2fa_stores_tokens_and_credentials() {
     login_flow(&mut ctx, "a@b.c", "pw", || Ok("654321".into())).unwrap();
     ctx.save().unwrap();
     me.assert();
-    let saved = Session::load(&ctx.paths).unwrap();
+    let saved = reload(&ctx);
     assert_eq!(saved.tokens, Some(fixture_tokens()));
     assert_eq!(
         saved.service_credentials.unwrap().username,
@@ -246,7 +260,7 @@ fn login_flow_bad_code_drops_pending_tokens() {
     let (_d, mut ctx) = ctx(&server);
     login_flow(&mut ctx, "a@b.c", "pw", || Ok("000000".into())).unwrap_err();
     ctx.save().unwrap();
-    assert!(Session::load(&ctx.paths).unwrap().tokens.is_none());
+    assert!(reload(&ctx).tokens.is_none());
 }
 
 #[test]
@@ -259,7 +273,7 @@ fn login_flow_otp_read_error_restores_previous_tokens() {
     })
     .unwrap_err();
     ctx.save().unwrap();
-    assert!(Session::load(&ctx.paths).unwrap().tokens.is_none());
+    assert!(reload(&ctx).tokens.is_none());
 
     ctx.api.set_tokens(Some(tokens("old", "old-r")));
     login_flow(&mut ctx, "a@b.c", "pw", || {
@@ -267,10 +281,7 @@ fn login_flow_otp_read_error_restores_previous_tokens() {
     })
     .unwrap_err();
     ctx.save().unwrap();
-    assert_eq!(
-        Session::load(&ctx.paths).unwrap().tokens,
-        Some(tokens("old", "old-r"))
-    );
+    assert_eq!(reload(&ctx).tokens, Some(tokens("old", "old-r")));
 }
 
 #[test]
@@ -282,10 +293,7 @@ fn login_flow_wrong_code_while_logged_in_keeps_old_session() {
     ctx.api.set_tokens(Some(tokens("old", "old-r")));
     login_flow(&mut ctx, "a@b.c", "pw", || Ok("000000".into())).unwrap_err();
     ctx.save().unwrap();
-    assert_eq!(
-        Session::load(&ctx.paths).unwrap().tokens,
-        Some(tokens("old", "old-r"))
-    );
+    assert_eq!(reload(&ctx).tokens, Some(tokens("old", "old-r")));
 }
 
 #[test]
@@ -498,7 +506,7 @@ fn code_login_flow_stores_tokens_and_credentials() {
     ctx.save().unwrap();
     me.assert();
     assert_eq!(shown.as_deref(), Some("123456"));
-    let saved = Session::load(&ctx.paths).unwrap();
+    let saved = reload(&ctx);
     assert_eq!(saved.tokens, Some(tokens("t", "r")));
     assert_eq!(
         saved.service_credentials.unwrap().username,

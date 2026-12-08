@@ -1,8 +1,12 @@
-use super::Ctx;
-use crate::backend::{Backend, nm::NmBackend};
+use crate::{
+    backend::{Backend, nm::NmBackend},
+    store::{Paths, update_public},
+};
 
-pub fn run(ctx: &mut Ctx) -> anyhow::Result<()> {
-    let was_active = disconnect_with(ctx, &NmBackend::new()?)?;
+/// Never opens the secret store: only the public file changes.
+pub fn run() -> anyhow::Result<()> {
+    let paths = Paths::discover()?;
+    let was_active = disconnect_with(&paths, &NmBackend::new()?)?;
     println!(
         "{}",
         if was_active {
@@ -15,24 +19,21 @@ pub fn run(ctx: &mut Ctx) -> anyhow::Result<()> {
 }
 
 /// Returns whether a connection was active.
-pub fn disconnect_with(ctx: &mut Ctx, backend: &dyn Backend) -> anyhow::Result<bool> {
+pub fn disconnect_with(paths: &Paths, backend: &dyn Backend) -> anyhow::Result<bool> {
     let was_active = backend.disconnect()?;
-    ctx.session.connected_at = None;
-    ctx.session.connected_name = None;
+    update_public(paths, |p| {
+        p.connected_at = None;
+        p.connected_name = None;
+    })?;
     Ok(was_active)
 }
 
 #[cfg(test)]
 mod tests {
     use anyhow::{Result, bail};
-    use mockito::Server;
 
     use super::*;
-    use crate::{
-        api::Api,
-        backend::{ActiveInfo, Profile},
-        store::{Config, Paths, Session},
-    };
+    use crate::backend::{ActiveInfo, Profile};
 
     struct Fake(Result<bool, &'static str>);
 
@@ -51,43 +52,50 @@ mod tests {
         }
     }
 
-    fn ctx() -> (tempfile::TempDir, Ctx) {
+    const FILE: &str = r#"{"tokens":{"token":"t","renewToken":"r"},"last_target":"de","connected_at":5,"connected_name":"mako-de-fra-wg"}"#;
+
+    fn paths() -> (tempfile::TempDir, Paths) {
         let dir = tempfile::tempdir().unwrap();
-        let server = Server::new();
-        let ctx = Ctx {
-            paths: Paths::under(dir.path()),
-            config: Config::default(),
-            session: Session {
-                last_target: Some("de".into()),
-                connected_at: Some(5),
-                connected_name: Some("mako-de-fra-wg".into()),
-                ..Session::default()
-            },
-            api: Api::new(&server.url(), None).unwrap(),
-        };
-        (dir, ctx)
+        let paths = Paths::under(dir.path());
+        std::fs::create_dir_all(&paths.state).unwrap();
+        std::fs::write(paths.session_file(), FILE).unwrap();
+        (dir, paths)
+    }
+
+    fn file(paths: &Paths) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(paths.session_file()).unwrap()).unwrap()
     }
 
     #[test]
-    fn disconnect_clears_connection_state_but_keeps_last_target() {
-        let (_dir, mut ctx) = ctx();
-        assert!(disconnect_with(&mut ctx, &Fake(Ok(true))).unwrap());
-        assert_eq!(ctx.session.connected_at, None);
-        assert_eq!(ctx.session.connected_name, None);
-        assert_eq!(ctx.session.last_target.as_deref(), Some("de"));
+    fn disconnect_clears_connection_state_but_keeps_the_rest() {
+        let (_dir, paths) = paths();
+        assert!(disconnect_with(&paths, &Fake(Ok(true))).unwrap());
+        let v = file(&paths);
+        assert!(v["connected_at"].is_null() && v["connected_name"].is_null());
+        assert_eq!(v["last_target"], "de");
+        // v1 secrets are left for a command that may use the keyring
+        assert_eq!(v["tokens"]["token"], "t");
     }
 
     #[test]
     fn disconnect_reports_when_nothing_was_active() {
-        let (_dir, mut ctx) = ctx();
-        assert!(!disconnect_with(&mut ctx, &Fake(Ok(false))).unwrap());
-        assert_eq!(ctx.session.connected_at, None);
+        let (_dir, paths) = paths();
+        assert!(!disconnect_with(&paths, &Fake(Ok(false))).unwrap());
+        assert!(file(&paths)["connected_at"].is_null());
     }
 
     #[test]
     fn disconnect_error_keeps_state() {
-        let (_dir, mut ctx) = ctx();
-        assert!(disconnect_with(&mut ctx, &Fake(Err("boom"))).is_err());
-        assert_eq!(ctx.session.connected_at, Some(5));
+        let (_dir, paths) = paths();
+        assert!(disconnect_with(&paths, &Fake(Err("boom"))).is_err());
+        assert_eq!(std::fs::read_to_string(paths.session_file()).unwrap(), FILE);
+    }
+
+    #[test]
+    fn disconnect_without_a_session_file_creates_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path());
+        disconnect_with(&paths, &Fake(Ok(false))).unwrap();
+        assert!(!paths.session_file().exists());
     }
 }

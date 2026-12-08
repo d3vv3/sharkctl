@@ -10,14 +10,19 @@ use crate::{
 
 pub fn run(ctx: &mut Ctx, as_json: bool) -> anyhow::Result<()> {
     let active = NmBackend::new()?.active()?;
-    let ip = match ctx.api.ip_info() {
-        Ok(ip) => Some(ip),
-        Err(e) => {
-            eprintln!(
-                "warning: cannot look up the public IP: {:#}",
-                anyhow::Error::from(e)
-            );
-            None
+    let ip = if !ctx.secrets_loaded {
+        eprintln!("warning: keyring unavailable - skipping IP check");
+        None
+    } else {
+        match ctx.api.ip_info() {
+            Ok(ip) => Some(ip),
+            Err(e) => {
+                eprintln!(
+                    "warning: cannot look up the public IP: {:#}",
+                    anyhow::Error::from(e)
+                );
+                None
+            }
         }
     };
     // connected_at only describes the connection it was recorded for
