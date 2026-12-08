@@ -35,6 +35,14 @@ pub fn short_name(c: &Cluster) -> &str {
     c.connection_name.split('.').next().unwrap_or_default()
 }
 
+/// Whether `name` can be used as a file name: non-empty and only `[A-Za-z0-9_-]`.
+pub fn is_safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 pub fn supports(c: &Cluster, p: Protocol) -> bool {
     match p {
         Protocol::WireGuard => {
@@ -163,6 +171,27 @@ pub fn load_clusters(api: &mut Api, paths: &Paths, force: bool) -> Result<Vec<Cl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_safe_name_allows_only_plain_names() {
+        for ok in ["de-fra-st003", "de_fra", "A1"] {
+            assert!(is_safe_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "/tmp/x/evil",
+            "a/b",
+            "/",
+            "..",
+            ".",
+            "a\0b",
+            "a b",
+            "a\\b",
+            "dé",
+        ] {
+            assert!(!is_safe_name(bad), "{bad:?}");
+        }
+    }
 
     const FIXTURE: &str = include_str!("../tests/fixtures/clusters.json");
     const WG: Protocol = Protocol::WireGuard;

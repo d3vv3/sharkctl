@@ -6,73 +6,96 @@ use std::{
     time::SystemTime,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use super::{Ctx, FetchProtocol};
 use crate::{
     openvpn,
     protocol::Protocol,
-    servers::{load_clusters, short_name, supports},
+    servers::{Cluster, is_safe_name, load_clusters, short_name, supports},
     store::write_atomic,
     wireguard::{ensure_key, profile, render_conf},
 };
 
 pub fn run(ctx: &mut Ctx, protocol: FetchProtocol, force: bool) -> Result<()> {
     let logged_in = ctx.session.tokens.is_some();
-    let want_wg = protocol != FetchProtocol::Openvpn && logged_in;
     if protocol == FetchProtocol::Wireguard && !logged_in {
         bail!("not logged in - run mako login");
     }
-    let want_ovpn = protocol != FetchProtocol::Wireguard;
 
-    let clusters = load_clusters(&mut ctx.api, &ctx.paths, force)?;
+    let mut clusters = load_clusters(&mut ctx.api, &ctx.paths, force)?;
+    clusters.retain(|c| {
+        // names without a hostname are not servers; unsafe ones must not become file names
+        let safe = !supports(c, Protocol::OpenVpnUdp) || is_safe_name(short_name(c));
+        if !safe {
+            eprintln!("skipped server with unsafe name {:?}", c.connection_name);
+        }
+        safe
+    });
     let root = ctx.paths.configs_dir();
 
-    let mut wg_count = 0;
-    if want_wg {
-        let key = ensure_key(&mut ctx.api, &mut ctx.session, SystemTime::now())?;
-        let files = clusters
-            .iter()
-            .filter(|c| supports(c, Protocol::WireGuard))
-            .map(|c| {
-                let conf = render_conf(&profile(c, &key, &ctx.config, ctx.config.cleanweb));
-                (format!("{}.conf", short_name(c)), conf)
-            })
-            .collect();
-        wg_count = write_set(&root.join("wireguard"), "conf", 0o600, files)?;
-    }
+    let ovpn_count = if protocol == FetchProtocol::Wireguard {
+        0
+    } else {
+        write_openvpn(ctx, &clusters, &root, force)?
+    };
 
-    let mut ovpn_count = 0;
-    if want_ovpn {
-        let (ca, ta) = if force {
-            openvpn::download_files(&ctx.paths, openvpn::ZIP_URL)?
-        } else {
-            openvpn::ensure_files(&ctx.paths, openvpn::ZIP_URL)?
-        };
-        let read = |p: &Path| {
-            fs::read_to_string(p).with_context(|| format!("cannot read {}", p.display()))
-        };
-        let (ca, ta) = (read(&ca)?, read(&ta)?);
-        let files = clusters
-            .iter()
-            .flat_map(|c| {
-                [(false, "udp"), (true, "tcp")].map(|(tcp, suffix)| {
-                    let name = format!("{}_{suffix}.ovpn", short_name(c));
-                    (name, openvpn::render_ovpn(c, tcp, &ca, &ta))
-                })
+    let wg_count = match protocol {
+        FetchProtocol::Openvpn => 0,
+        FetchProtocol::Wireguard => write_wireguard(ctx, &clusters, &root)?,
+        FetchProtocol::All => {
+            let result = if logged_in {
+                write_wireguard(ctx, &clusters, &root)
+            } else {
+                Err(anyhow!("not logged in (run mako login)"))
+            };
+            result.unwrap_or_else(|e| {
+                eprintln!("skipped wireguard configs - {e:#}");
+                0
             })
-            .collect();
-        ovpn_count = write_set(&root.join("openvpn"), "ovpn", 0o644, files)?;
-    }
+        }
+    };
 
-    if protocol == FetchProtocol::All && !logged_in {
-        eprintln!("skipped wireguard configs - not logged in (run mako login)");
-    }
     println!(
         "wrote {wg_count} wireguard and {ovpn_count} openvpn configs to {}",
         root.display()
     );
     Ok(())
+}
+
+fn write_wireguard(ctx: &mut Ctx, clusters: &[Cluster], root: &Path) -> Result<usize> {
+    let key = ensure_key(&mut ctx.api, &mut ctx.session, SystemTime::now())?;
+    let files = clusters
+        .iter()
+        .filter(|c| supports(c, Protocol::WireGuard))
+        .map(|c| {
+            let conf = render_conf(&profile(c, &key, &ctx.config, ctx.config.cleanweb));
+            (format!("{}.conf", short_name(c)), conf)
+        })
+        .collect();
+    write_set(&root.join("wireguard"), "conf", 0o600, files)
+}
+
+fn write_openvpn(ctx: &Ctx, clusters: &[Cluster], root: &Path, force: bool) -> Result<usize> {
+    let (ca, ta) = if force {
+        openvpn::download_files(&ctx.paths, openvpn::ZIP_URL)?
+    } else {
+        openvpn::ensure_files(&ctx.paths, openvpn::ZIP_URL)?
+    };
+    let read =
+        |p: &Path| fs::read_to_string(p).with_context(|| format!("cannot read {}", p.display()));
+    let (ca, ta) = (read(&ca)?, read(&ta)?);
+    let files = clusters
+        .iter()
+        .filter(|c| supports(c, Protocol::OpenVpnUdp))
+        .flat_map(|c| {
+            [(false, "udp"), (true, "tcp")].map(|(tcp, suffix)| {
+                let name = format!("{}_{suffix}.ovpn", short_name(c));
+                (name, openvpn::render_ovpn(c, tcp, &ca, &ta))
+            })
+        })
+        .collect();
+    write_set(&root.join("openvpn"), "ovpn", 0o644, files)
 }
 
 fn private_dir(dir: &Path) -> Result<()> {

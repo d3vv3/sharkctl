@@ -290,3 +290,114 @@ fn fetch_wireguard_writes_private_confs() {
     assert_eq!(mode(&conf), 0o600);
     assert_eq!(mode(&dir), 0o700);
 }
+
+fn server_with(clusters: &str) -> mockito::ServerGuard {
+    let mut server = mockito::Server::new();
+    server
+        .mock("GET", "/v5/server/clusters/all")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(clusters)
+        .create();
+    server
+}
+
+fn cluster_json(host: &str) -> String {
+    format!(
+        r#"{{"connectionName":"{host}","country":"Germany","countryCode":"DE","location":"Frankfurt","pubKey":"serverpub=","load":10,"type":"generic","tags":[]}}"#
+    )
+}
+
+fn login(home: &std::path::Path) {
+    let state = home.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("session.json"),
+        r#"{"tokens":{"token":"t","renewToken":"r"},"wg_key":{"private_key":"priv=","public_key":"pub=","expires_at":null}}"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn fetch_skips_unsafe_server_names() {
+    // no dots in the path, so `short_name` keeps all of it
+    let outside = tempfile::Builder::new()
+        .prefix("mako-outside-")
+        .tempdir()
+        .unwrap();
+    let evil = format!("{}/evil.y", outside.path().display());
+    let body = format!(
+        "[{},{},{}]",
+        cluster_json(&evil),
+        cluster_json("a/b.x"),
+        cluster_json("de-fra.prod.surfshark.com")
+    );
+    let mut server = server_with(&body);
+    server
+        .mock("POST", "/v1/account/users/public-keys/validate")
+        .with_status(200)
+        .with_body(r#"{"expiresAt":"2099-01-01T00:00:00Z"}"#)
+        .create();
+    let home = fetch_home(&server);
+    login(home.path());
+
+    let out = fetch(home.path(), &[]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!("{evil:?}")) || err.contains(&evil),
+        "{err}"
+    );
+    assert!(err.contains("a/b"), "{err}");
+    let configs = home.path().join("data/configs");
+    assert_eq!(count(&configs.join("openvpn"), "ovpn"), 2);
+    assert_eq!(count(&configs.join("wireguard"), "conf"), 1);
+    assert!(!configs.join("openvpn/a").exists());
+}
+
+#[test]
+fn fetch_ignores_clusters_without_a_hostname() {
+    let body = format!(
+        "[{},{}]",
+        cluster_json(""),
+        cluster_json("de-fra.prod.surfshark.com")
+    );
+    let server = server_with(&body);
+    let home = fetch_home(&server);
+
+    let out = fetch(home.path(), &["--protocol", "openvpn"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let dir = home.path().join("data/configs/openvpn");
+    assert_eq!(count(&dir, "ovpn"), 2);
+    assert!(!dir.join("_udp.ovpn").exists());
+}
+
+#[test]
+fn fetch_all_keeps_openvpn_when_wireguard_fails() {
+    let mut server = clusters_server();
+    server
+        .mock("POST", "/v1/account/users/public-keys/validate")
+        .with_status(500)
+        .with_body("{}")
+        .create();
+    let home = fetch_home(&server);
+    login(home.path());
+
+    let out = fetch(home.path(), &[]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("skipped wireguard configs - "),
+        "{}",
+        stderr(&out)
+    );
+    assert!(count(&home.path().join("data/configs/openvpn"), "ovpn") > 0);
+    assert!(!home.path().join("data/configs/wireguard").exists());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wrote 0 wireguard and"));
+
+    let out = fetch(home.path(), &["--protocol", "wireguard"]);
+    assert!(!out.status.success());
+}
