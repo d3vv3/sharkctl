@@ -220,6 +220,21 @@ impl Ctx {
     }
 }
 
+/// The command's error wins; a failed save then only gets a warning so it is not lost.
+fn finish(
+    result: anyhow::Result<()>,
+    saved: anyhow::Result<()>,
+    warn: &mut dyn std::io::Write,
+) -> anyhow::Result<()> {
+    match (result, saved) {
+        (Err(e), Err(save_err)) => {
+            let _ = writeln!(warn, "warning: could not save login changes: {save_err:#}");
+            Err(e)
+        }
+        (result, saved) => result.and(saved),
+    }
+}
+
 /// Runs `f`, then saves the session even when `f` failed (tokens may have been renewed).
 fn with_ctx(
     need: Option<SecretNeed>,
@@ -228,7 +243,7 @@ fn with_ctx(
     let mut ctx = Ctx::load(need)?;
     let result = f(&mut ctx);
     let saved = ctx.save();
-    result.and(saved)
+    finish(result, saved, &mut std::io::stderr())
 }
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
@@ -285,6 +300,30 @@ mod tests {
     fn need(args: &[&str]) -> Option<SecretNeed> {
         let cli = Cli::try_parse_from(std::iter::once("sharkctl").chain(args.iter().copied()));
         need_for(&cli.unwrap().command)
+    }
+
+    #[test]
+    fn failed_command_and_failed_save_report_both() {
+        let mut warned = Vec::new();
+        let err = finish(
+            Err(anyhow::anyhow!("command failed")),
+            Err(anyhow::anyhow!("disk full")),
+            &mut warned,
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "command failed");
+        assert_eq!(
+            String::from_utf8(warned).unwrap(),
+            "warning: could not save login changes: disk full\n"
+        );
+    }
+
+    #[test]
+    fn save_error_is_returned_when_the_command_succeeded() {
+        let mut warned = Vec::new();
+        let err = finish(Ok(()), Err(anyhow::anyhow!("disk full")), &mut warned).unwrap_err();
+        assert_eq!(err.to_string(), "disk full");
+        assert!(warned.is_empty());
     }
 
     #[test]

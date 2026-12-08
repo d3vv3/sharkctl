@@ -180,10 +180,11 @@ VPN is active (the IP check would otherwise report the VPN's country).
 ### Files
 
 - `~/.config/sharkctl/config.toml` - settings.
-- `~/.local/state/sharkctl/session.json` (0600, dir 0700) - token,
-  renewToken, WireGuard private key, service credentials, key expiry,
-  last target, connected_at (UNIX seconds) and connected_name (the
-  connection connected_at belongs to). Never the account password.
+- `~/.local/state/sharkctl/session.json` (0600, dir 0700) - public data
+  only: key expiry, last target, connected_at (UNIX seconds) and
+  connected_name (the connection connected_at belongs to). The tokens,
+  WireGuard private key and service credentials are in the keyring, see
+  "Changes in v2". Never the account password.
 - `~/.cache/sharkctl/servers.json` - cluster list + fetch time; refresh if
   older than 1h, on `--force`, or when a target is not found.
 - `~/.cert/sharkctl/ca.crt`, `ta.key` - extracted from the zip. They live

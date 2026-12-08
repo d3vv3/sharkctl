@@ -197,3 +197,34 @@ fn network_error_text_appears_once_in_the_chain() {
     let text = chain.join(": ");
     assert_eq!(text.matches("error sending request").count(), 1, "{text}");
 }
+
+#[test]
+fn decode_error_does_not_quote_the_body() {
+    let mut server = Server::new();
+    server
+        .mock("GET", "/typed")
+        .with_status(200)
+        .with_body("[\n  \"SECRET123\"\n]")
+        .create();
+    server
+        .mock("POST", "/v1/auth/login")
+        .with_status(200)
+        .with_body(r#""SECRET123""#)
+        .create();
+    let mut api = Api::new(&server.url(), None).unwrap();
+    let err = api
+        .get::<Vec<u32>>("/typed", false)
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains("SECRET123"), "{err}");
+    assert!(
+        err.starts_with("unexpected response from Surfshark (line 2, column "),
+        "{err}"
+    );
+    let err = api.login("a@b.c", "pw").unwrap_err().to_string();
+    assert!(!err.contains("SECRET123"), "{err}");
+    assert!(
+        err.starts_with("unexpected response from Surfshark (line 1, column "),
+        "{err}"
+    );
+}

@@ -33,8 +33,19 @@ pub enum ApiError {
     Http { status: u16, body: String },
     #[error("network error")]
     Network(#[from] reqwest::Error),
-    #[error("unexpected response: {0}")]
+    #[error("{0}")]
     Decode(String),
+}
+
+impl ApiError {
+    /// Serde's own message can quote the value it choked on, and that may be a token.
+    fn decode(e: &serde_json::Error) -> ApiError {
+        ApiError::Decode(format!(
+            "unexpected response from Surfshark (line {}, column {})",
+            e.line(),
+            e.column()
+        ))
+    }
 }
 
 /// Whitespace collapsed and truncated so an error stays on one line.
@@ -137,7 +148,7 @@ impl Api {
         } else {
             &text
         };
-        serde_json::from_str(text).map_err(|e| ApiError::Decode(e.to_string()))
+        serde_json::from_str(text).map_err(|e| ApiError::decode(&e))
     }
 
     fn renew(&mut self) -> Result<(), ApiError> {
@@ -150,7 +161,7 @@ impl Api {
         let (status, text) = self.send(Method::POST, "/v1/auth/renew", None, Some(&renew_token))?;
         match status {
             200 => {
-                let t = serde_json::from_str(&text).map_err(|e| ApiError::Decode(e.to_string()))?;
+                let t = serde_json::from_str(&text).map_err(|e| ApiError::decode(&e))?;
                 self.tokens = Some(t);
                 Ok(())
             }
@@ -188,7 +199,7 @@ impl Api {
 }
 
 fn to_json(body: &impl Serialize) -> Result<serde_json::Value, ApiError> {
-    serde_json::to_value(body).map_err(|e| ApiError::Decode(e.to_string()))
+    serde_json::to_value(body).map_err(|e| ApiError::Decode(format!("cannot encode request: {e}")))
 }
 
 /// Debug builds only: bodies hold tokens, so release builds never write them out.

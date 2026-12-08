@@ -46,7 +46,7 @@ impl Api {
         match status {
             200 | 423 => {
                 let tokens: Tokens =
-                    serde_json::from_str(&text).map_err(|e| ApiError::Decode(e.to_string()))?;
+                    serde_json::from_str(&text).map_err(|e| ApiError::decode(&e))?;
                 self.set_tokens(Some(tokens.clone()));
                 Ok(if status == 200 {
                     LoginOutcome::LoggedIn(tokens)
@@ -90,7 +90,7 @@ impl Api {
         match status {
             200 => {
                 let tokens: Tokens =
-                    serde_json::from_str(&text).map_err(|e| ApiError::Decode(e.to_string()))?;
+                    serde_json::from_str(&text).map_err(|e| ApiError::decode(&e))?;
                 self.set_tokens(Some(tokens.clone()));
                 Ok(Some(tokens))
             }

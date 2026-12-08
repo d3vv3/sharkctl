@@ -61,6 +61,7 @@ With no target, `connect` uses the last target, then `home-country`.
 - Early on (looking up the server, calling the API), Ctrl-C exits at once with code 130.
 - Once sharkctl starts changing connections, the first Ctrl-C prints `cancelling...`. sharkctl removes the half-made connection and exits with 130: `sharkctl: connect cancelled - not connected to the VPN`. If the cleanup fails, the message ends with `run sharkctl disconnect`.
 - A second Ctrl-C exits at once. A sharkctl connection may be left, so run `sharkctl disconnect`.
+- After the connection is activated, a Ctrl-C exits with 130 and the VPN stays up. Run `sharkctl disconnect` to stop it.
 
 ## How a target is chosen
 
@@ -96,6 +97,7 @@ Set `SHARKCTL_HOME` to move all of these under one directory.
 - Secrets go to NetworkManager over D-Bus. They never appear on a command line.
 - Connections are volatile. They are never written to `/etc/NetworkManager` and disappear when NetworkManager restarts.
 - `sharkctl key show` never prints the private key.
+- `sharkctl fetch` writes the WireGuard private key into the `.conf` files (mode 0600) under `~/.local/share/sharkctl/configs/wireguard`. Keep them private.
 
 ## Keyring
 
@@ -118,7 +120,7 @@ secret-tool clear application sharkctl state-dir <path>
 
 ## Upgrading from mako
 
-On the first run without `SHARKCTL_HOME`, sharkctl moves the old `mako` directories (config, state, cache, data and `~/.cert/mako`) to their `sharkctl` names and prints a line for each. A directory is only moved if the new one does not exist yet; nothing is merged or overwritten. If a move fails, sharkctl warns and carries on with the new directory. Connections named `mako-*` that an older version started are still found by `status` and stopped by `disconnect` and by the next `connect`.
+On the first run without `SHARKCTL_HOME`, sharkctl moves the old `mako` directories (config, state, cache, data and `~/.cert/mako`) to their `sharkctl` names and prints a line for each. A directory is only moved if the new one does not exist yet; nothing is merged or overwritten. If a move fails, sharkctl warns and carries on with the new directory. `MAKO_HOME` is no longer read. Use `SHARKCTL_HOME` instead, and move the old directory yourself. Connections named `mako-*` that an older version started are still found by `status` and stopped by `disconnect` and by the next `connect`.
 
 ## Polkit
 
