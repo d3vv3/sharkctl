@@ -794,3 +794,40 @@ fn key_show_migrates_v1_session_file() {
     );
     assert!(text.contains("last_target"), "{text}");
 }
+
+#[test]
+fn status_before_migration_never_renews_or_changes_files() {
+    let mut server = key_server();
+    let ip = server
+        .mock("GET", "/v1/server/user")
+        .with_status(200)
+        .with_body("{}")
+        .expect(0)
+        .create();
+    let home = fetch_home(&server);
+    let state = home.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let v1 = format!(
+        r#"{{"last_target":"de",{}}}"#,
+        &SECRETS[1..SECRETS.len() - 1]
+    );
+    std::fs::write(state.join("session.json"), &v1).unwrap();
+
+    let out = mako(home.path(), &["status"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains(
+            "secrets not moved to the keyring yet - run mako whoami once; skipping IP check"
+        ),
+        "{err}"
+    );
+    assert!(!err.contains("moved secrets from"), "{err}");
+    ip.assert();
+    assert_eq!(
+        std::fs::read_to_string(state.join("session.json")).unwrap(),
+        v1
+    );
+    assert!(!secrets_file(home.path()).exists());
+}

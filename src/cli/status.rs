@@ -5,6 +5,7 @@ use crate::{
     backend::{ActiveInfo, Backend, nm::NmBackend},
     protocol::Protocol,
     servers::IpInfo,
+    store::Session,
     time::now_secs,
 };
 
@@ -12,6 +13,12 @@ pub fn run(ctx: &mut Ctx, as_json: bool) -> anyhow::Result<()> {
     let active = NmBackend::new()?.active()?;
     let ip = if !ctx.secrets_loaded {
         eprintln!("warning: keyring unavailable - skipping IP check");
+        None
+    } else if Session::v1_secrets_pending(&ctx.paths)? {
+        // ip_info may renew the tokens, and the renewed ones could not be saved yet
+        eprintln!(
+            "warning: secrets not moved to the keyring yet - run mako whoami once; skipping IP check"
+        );
         None
     } else {
         match ctx.api.ip_info() {

@@ -277,6 +277,9 @@ pub enum SecretNeed {
     Optional,
 }
 
+const UNSAVED_WARNING: &str =
+    "not saving login changes until secrets are moved to the keyring - run mako whoami";
+
 /// The v1 `session.json` held the secrets under these keys.
 const V1_SECRET_KEYS: [&str; 3] = ["tokens", "wg_key", "service_credentials"];
 
@@ -371,6 +374,12 @@ impl Session {
         Ok((Session::from_parts(secrets, public), true))
     }
 
+    /// Whether `session.json` still holds v1 secret keys, i.e. a required load has not
+    /// migrated them yet.
+    pub fn v1_secrets_pending(paths: &Paths) -> Result<bool> {
+        Ok(read_session_file(paths)?.has_v1_secrets())
+    }
+
     /// Writes what changed since `before`: the secret item first (deleted when empty), then
     /// the public file. Secrets are only written when they were loaded, and not while v1
     /// secrets still sit in `session.json` (an optional load left them there, and the file
@@ -382,12 +391,23 @@ impl Session {
         before: &Session,
         secrets_loaded: bool,
     ) -> Result<()> {
+        self.save_to(paths, store, before, secrets_loaded, &mut io::stderr())
+    }
+
+    fn save_to(
+        &self,
+        paths: &Paths,
+        store: &dyn SecretStore,
+        before: &Session,
+        secrets_loaded: bool,
+        warn: &mut dyn Write,
+    ) -> Result<()> {
         let secrets = self.secrets();
-        if secrets_loaded
-            && secrets != before.secrets()
-            && !read_session_file(paths)?.has_v1_secrets()
-        {
-            if secrets == SessionSecrets::default() {
+        if secrets_loaded && secrets != before.secrets() {
+            if read_session_file(paths)?.has_v1_secrets() {
+                // best effort: a closed stderr must not fail the save
+                let _ = writeln!(warn, "{UNSAVED_WARNING}");
+            } else if secrets == SessionSecrets::default() {
                 store.delete()?;
             } else {
                 store.set(&secrets.to_json()?)?;
@@ -1076,5 +1096,51 @@ mod session_tests {
         assert_eq!(s.secrets(), SessionSecrets::default());
         assert_eq!(s.connected_at, Some(7));
         assert_eq!(e.file_text(), V1);
+    }
+
+    #[test]
+    fn skipped_secret_changes_warn() {
+        let e = env();
+        e.write_file(V1);
+        let (s, _) = e.load(SecretNeed::Optional).unwrap();
+        let changed = Session {
+            tokens: Some(tokens("renewed")),
+            ..s.clone()
+        };
+        let mut warned = Vec::new();
+        changed
+            .save_to(&e.paths, &e.store, &s, true, &mut warned)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(warned).unwrap(),
+            "not saving login changes until secrets are moved to the keyring - run mako whoami\n"
+        );
+        assert_eq!(e.item(), None);
+        assert_eq!(e.file_text(), V1);
+    }
+
+    #[test]
+    fn saves_that_skip_nothing_do_not_warn() {
+        let e = env();
+        let mut warned = Vec::new();
+        full_session()
+            .save_to(&e.paths, &e.store, &Session::default(), true, &mut warned)
+            .unwrap();
+        assert!(warned.is_empty());
+        e.write_file(V1);
+        let (s, _) = e.load(SecretNeed::Optional).unwrap();
+        s.save_to(&e.paths, &e.store, &s, true, &mut warned)
+            .unwrap();
+        assert!(warned.is_empty());
+    }
+
+    #[test]
+    fn v1_secrets_pending_reports_the_keys() {
+        let e = env();
+        assert!(!Session::v1_secrets_pending(&e.paths).unwrap());
+        e.write_file(V1);
+        assert!(Session::v1_secrets_pending(&e.paths).unwrap());
+        e.load(SecretNeed::Required).unwrap();
+        assert!(!Session::v1_secrets_pending(&e.paths).unwrap());
     }
 }
