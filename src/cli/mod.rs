@@ -1,4 +1,3 @@
-use anyhow::bail;
 use clap::{Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
@@ -9,9 +8,12 @@ use crate::{
     store::{Config, Paths, Session},
 };
 
+mod completions;
+mod config;
 mod connect;
 mod disconnect;
 mod fetch;
+mod key;
 mod locations;
 mod login;
 mod logout;
@@ -210,6 +212,14 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Fetch { protocol, force } => with_ctx(|c| fetch::run(c, protocol, force)),
         Command::Disconnect => with_ctx(disconnect::run),
         Command::Status { json } => with_ctx(|c| status::run(c, json)),
-        _ => bail!("not implemented"),
+        Command::Key { action } => match action {
+            KeyAction::Show => with_ctx(key::show),
+            KeyAction::Rotate => with_ctx(key::rotate),
+        },
+        Command::Config { action } => config::run(action),
+        Command::Completions { shell } => {
+            completions::run(shell);
+            Ok(())
+        }
     }
 }

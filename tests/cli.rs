@@ -7,6 +7,13 @@ fn help_lists_all_commands() {
         .output()
         .unwrap();
     let stdout = String::from_utf8(out.stdout).unwrap();
+    let listed: Vec<&str> = stdout
+        .lines()
+        .skip_while(|l| !l.starts_with("Commands:"))
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
     for cmd in [
         "login",
         "logout",
@@ -20,8 +27,181 @@ fn help_lists_all_commands() {
         "config",
         "completions",
     ] {
-        assert!(stdout.contains(cmd), "help is missing `{cmd}`:\n{stdout}");
+        assert!(listed.contains(&cmd), "help is missing `{cmd}`:\n{stdout}");
     }
+}
+
+fn mako(home: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_mako"))
+        .args(args)
+        .env("MAKO_HOME", home)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn failing_command_prints_error_and_exits_1() {
+    let home = tempfile::tempdir().unwrap();
+
+    let out = mako(home.path(), &["config", "set", "nope", "1"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.starts_with("mako: unknown config key 'nope'"), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn config_set_then_get() {
+    let home = tempfile::tempdir().unwrap();
+
+    let out = mako(home.path(), &["config", "set", "mtu", "1280"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stdout.is_empty());
+
+    let out = mako(home.path(), &["config", "get", "mtu"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1280\n");
+    let out = mako(home.path(), &["config", "get", "default-protocol"]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "wireguard\n",
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn config_set_unknown_key_fails() {
+    let home = tempfile::tempdir().unwrap();
+
+    let out = mako(home.path(), &["config", "set", "nope", "1"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    for key in [
+        "default-protocol",
+        "cleanweb",
+        "home-country",
+        "api-base-url",
+        "mtu",
+    ] {
+        assert!(stderr(&out).contains(key), "{}", stderr(&out));
+    }
+}
+
+#[test]
+fn completions_zsh_outputs_script() {
+    let home = tempfile::tempdir().unwrap();
+    for (shell, marker) in [
+        ("zsh", "#compdef mako"),
+        ("bash", "_mako()"),
+        ("fish", "complete -c mako"),
+    ] {
+        let out = mako(home.path(), &["completions", shell]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains(marker), "{shell}: {text}");
+    }
+}
+
+const SESSION_KEY: &str = "pub=";
+
+fn session_json(home: &std::path::Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(home.join("state/session.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn key_server() -> mockito::ServerGuard {
+    server_with("[]")
+}
+
+#[test]
+fn key_show_prints_public_key_and_never_the_private_key() {
+    let server = key_server();
+    let home = fetch_home(&server);
+    login(home.path());
+
+    let out = mako(home.path(), &["key", "show"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains(SESSION_KEY), "{text}");
+    assert!(text.contains("unknown"), "{text}");
+    assert!(!text.contains("priv="), "{text}");
+    assert!(!stderr(&out).contains("priv="));
+}
+
+#[test]
+fn key_show_without_key_explains() {
+    let home = tempfile::tempdir().unwrap();
+
+    let out = mako(home.path(), &["key", "show"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "no wireguard key yet - it is created on the first wireguard connect\n"
+    );
+}
+
+#[test]
+fn key_rotate_replaces_the_key() {
+    let mut server = key_server();
+    let register = server
+        .mock("POST", "/v1/account/users/public-keys")
+        .with_status(200)
+        .with_body("{}")
+        .create();
+    server
+        .mock("POST", "/v1/account/users/public-keys/validate")
+        .with_status(200)
+        .with_body(r#"{"expiresAt":"2099-01-01T00:00:00Z"}"#)
+        .create();
+    let home = fetch_home(&server);
+    login(home.path());
+
+    let out = mako(home.path(), &["key", "rotate"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    register.assert();
+    let key = &session_json(home.path())["wg_key"];
+    let new_public = key["public_key"].as_str().unwrap();
+    assert_ne!(new_public, SESSION_KEY);
+    assert_ne!(key["private_key"], "priv=");
+    assert_eq!(key["expires_at"], "2099-01-01T00:00:00Z");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains(new_public), "{text}");
+    assert!(!text.contains(key["private_key"].as_str().unwrap()));
+}
+
+#[test]
+fn key_rotate_failed_register_keeps_old_key() {
+    let mut server = key_server();
+    server
+        .mock("POST", "/v1/account/users/public-keys")
+        .with_status(500)
+        .with_body("{}")
+        .create();
+    let home = fetch_home(&server);
+    login(home.path());
+
+    let out = mako(home.path(), &["key", "rotate"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    let key = &session_json(home.path())["wg_key"];
+    assert_eq!(key["public_key"], SESSION_KEY);
+    assert_eq!(key["private_key"], "priv=");
+}
+
+#[test]
+fn key_rotate_without_login_fails() {
+    let home = tempfile::tempdir().unwrap();
+
+    let out = mako(home.path(), &["key", "rotate"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("not logged in"), "{}", stderr(&out));
 }
 
 const CLUSTERS: &str = include_str!("fixtures/clusters.json");

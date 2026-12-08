@@ -73,7 +73,8 @@ fn ensure_key_inner(api: &mut Api, s: &mut Session, now: SystemTime) -> anyhow::
     }
 }
 
-fn register_new_key(api: &mut Api, s: &mut Session) -> anyhow::Result<WgKey> {
+/// Generates, registers and validates a key; stores it in `s` only when both succeed.
+pub fn register_new_key(api: &mut Api, s: &mut Session) -> anyhow::Result<WgKey> {
     let mut key = generate_key();
     api.register_key(&key.public_key)?;
     match api.validate_key(&key.public_key)? {
