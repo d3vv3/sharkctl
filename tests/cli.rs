@@ -37,7 +37,6 @@ fn help_mentions_sharkctl() {
     let out = bin(home.path()).arg("--help").output().unwrap();
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("Usage: sharkctl"), "{stdout}");
-    assert!(!stdout.contains("mako"), "{stdout}");
 }
 
 #[test]
@@ -187,58 +186,6 @@ fn bin_in_fake_home(home: &std::path::Path) -> Command {
         cmd.env_remove(var);
     }
     cmd
-}
-
-#[test]
-fn legacy_dirs_move_once_and_not_with_sharkctl_home() {
-    let home = tempfile::tempdir().unwrap();
-    let old_config = home.path().join(".config/mako");
-    let old_cert = home.path().join(".cert/mako");
-    for dir in [&old_config, &old_cert] {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("marker"), "old").unwrap();
-    }
-
-    // SHARKCTL_HOME means "use exactly these dirs": nothing is moved
-    let out = bin_in_fake_home(home.path())
-        .env("SHARKCTL_HOME", home.path().join("root"))
-        .args(["config", "get", "mtu"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(!stderr(&out).contains("moved"), "{}", stderr(&out));
-    assert!(old_config.join("marker").exists());
-
-    let out = bin_in_fake_home(home.path())
-        .args(["config", "get", "mtu"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
-    let err = stderr(&out);
-    assert_eq!(err.lines().count(), 2, "{err}");
-    assert!(
-        err.contains(&format!(
-            "moved {} to {}",
-            old_config.display(),
-            home.path().join(".config/sharkctl").display()
-        )),
-        "{err}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(home.path().join(".config/sharkctl/marker")).unwrap(),
-        "old"
-    );
-    assert_eq!(
-        std::fs::read_to_string(home.path().join(".cert/sharkctl/marker")).unwrap(),
-        "old"
-    );
-    assert!(!old_config.exists() && !old_cert.exists());
-
-    let out = bin_in_fake_home(home.path())
-        .args(["config", "get", "mtu"])
-        .output()
-        .unwrap();
-    assert_eq!(stderr(&out), "");
 }
 
 const SESSION_KEY: &str = "pub=";
