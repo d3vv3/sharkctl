@@ -19,6 +19,32 @@ It used to be called mako. If you used mako before, sharkctl picks up your old s
 
 ## Install
 
+sharkctl only runs on Linux for now. There's no macOS or Windows build.
+
+Grab the file for your system from the [Releases](https://github.com/d3vv3/sharkctl/releases) page.
+
+Fedora:
+
+```
+sudo dnf install ./sharkctl-*.rpm
+```
+
+Ubuntu and Debian:
+
+```
+sudo apt install ./sharkctl_*.deb
+```
+
+Any other Linux: unpack the `.tar.gz` and put `sharkctl` somewhere on your `PATH`. The shell completions are in the `completions` folder.
+
+There are builds for x86_64 and aarch64. Every release has a `SHA256SUMS` file. To check your download, put it in the same folder and run:
+
+```
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+### From source
+
 ```
 cargo install --path .
 ```
