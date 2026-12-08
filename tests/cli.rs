@@ -71,7 +71,16 @@ fn bin(home: &std::path::Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_sharkctl"));
     cmd.env("SHARKCTL_HOME", home)
         .env("SHARKCTL_SECRETS_FILE", secrets_file(home))
-        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        // commands that look at NetworkManager fail instead of reading the real system bus
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent");
+    cmd
+}
+
+/// Like `bin`, but with the real system bus, for the tests that need NetworkManager to answer.
+fn bin_with_system_bus(home: &std::path::Path) -> Command {
+    let mut cmd = bin(home);
+    cmd.env_remove("DBUS_SYSTEM_BUS_ADDRESS");
     cmd
 }
 
@@ -844,6 +853,7 @@ fn renew_rejected_persists_cleared_tokens_e2e() {
 }
 
 #[test]
+#[ignore = "needs NetworkManager on the system bus"]
 fn status_without_keyring_skips_ip_check() {
     let mut server = key_server();
     let ip = server
@@ -857,7 +867,7 @@ fn status_without_keyring_skips_ip_check() {
     let broken = home.path().join("broken");
     std::fs::create_dir_all(&broken).unwrap();
 
-    let out = bin(home.path())
+    let out = bin_with_system_bus(home.path())
         .arg("status")
         .env("SHARKCTL_SECRETS_FILE", &broken)
         .output()
@@ -906,6 +916,7 @@ fn key_show_migrates_v1_session_file() {
 }
 
 #[test]
+#[ignore = "needs NetworkManager on the system bus"]
 fn status_before_migration_never_renews_or_changes_files() {
     let mut server = key_server();
     let ip = server
@@ -923,7 +934,10 @@ fn status_before_migration_never_renews_or_changes_files() {
     );
     std::fs::write(state.join("session.json"), &v1).unwrap();
 
-    let out = ctl(home.path(), &["status"]);
+    let out = bin_with_system_bus(home.path())
+        .arg("status")
+        .output()
+        .unwrap();
 
     assert!(out.status.success(), "{}", stderr(&out));
     let err = stderr(&out);
