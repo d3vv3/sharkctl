@@ -6,7 +6,7 @@ use std::{
     time::SystemTime,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use super::{Ctx, FetchProtocol};
 use crate::{
@@ -25,9 +25,8 @@ pub fn run(ctx: &mut Ctx, protocol: FetchProtocol, force: bool) -> Result<()> {
 
     let mut clusters = load_clusters(&mut ctx.api, &ctx.paths, force)?;
     clusters.retain(|c| {
-        // names without a hostname are not servers; unsafe ones must not become file names
-        let safe = !supports(c, Protocol::OpenVpnUdp) || is_safe_name(short_name(c));
-        if !safe {
+        let safe = is_safe_name(short_name(c));
+        if !safe && !c.connection_name.is_empty() {
             eprintln!("skipped server with unsafe name {:?}", c.connection_name);
         }
         safe
@@ -115,6 +114,11 @@ fn write_set(dir: &Path, ext: &str, mode: u32, files: Vec<(String, String)>) -> 
     private_dir(dir)?;
     let mut names = HashSet::new();
     for (name, text) in &files {
+        let stem = name.strip_suffix(&format!(".{ext}")).unwrap_or_default();
+        ensure!(
+            is_safe_name(stem),
+            "refusing to write unsafe file name {name:?}"
+        );
         write_atomic(&dir.join(name), text.as_bytes(), mode)?;
         names.insert(name.as_str());
     }

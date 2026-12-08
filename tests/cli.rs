@@ -401,3 +401,31 @@ fn fetch_all_keeps_openvpn_when_wireguard_fails() {
     let out = fetch(home.path(), &["--protocol", "wireguard"]);
     assert!(!out.status.success());
 }
+
+#[test]
+fn fetch_wireguard_ignores_clusters_without_a_hostname() {
+    let body = format!(
+        "[{},{},{}]",
+        cluster_json(""),
+        cluster_json(".prod.surfshark.com"),
+        cluster_json("de-fra.prod.surfshark.com")
+    );
+    let mut server = server_with(&body);
+    server
+        .mock("POST", "/v1/account/users/public-keys/validate")
+        .with_status(200)
+        .with_body(r#"{"expiresAt":"2099-01-01T00:00:00Z"}"#)
+        .create();
+    let home = fetch_home(&server);
+    login(home.path());
+
+    let out = fetch(home.path(), &["--protocol", "wireguard"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let dir = home.path().join("data/configs/wireguard");
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, ["de-fra.conf"]);
+}
