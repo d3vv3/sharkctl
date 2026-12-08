@@ -1,6 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img" aria-label="sharkctl logo">
   <title>sharkctl</title>
-  <rect x="16" y="16" width="208" height="208" rx="28" fill="#000"/>
-  <path fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round" d="M178 164 C172 124 150 90 114 66 C100 57 86 58 86 70 C86 77 89 83 92 90 L96 100 L110 106 L98 113 L101 124 L113 130 L100 136 C96 150 86 158 64 164 Z"/>
-  <rect x="44" y="188" width="44" height="12" rx="2" fill="#bdbdbd"/>
+  <defs>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ececec"/>
+      <stop offset="0.55" stop-color="#b4b4b4"/>
+      <stop offset="1" stop-color="#7c7c7c"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="216" height="216" rx="48" fill="url(#rim)"/>
+  <rect x="12.5" y="12.5" width="215" height="215" rx="47.5" fill="none" stroke="#5e5e5e" stroke-opacity="0.5"/>
+  <rect x="20" y="20" width="200" height="200" rx="41" fill="#000"/>
+  <rect x="30" y="30" width="180" height="180" rx="31" fill="#1c1c1c"/>
+  <path fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round" d="M178 164 C172 124 150 90 114 66 C100 57 86 58 86 70 C86 77 89 83 92 90 L96 100 L110 106 L98 113 L101 124 L113 130 L100 136 C94 145 87 155 78 164 Z"/>
+  <rect x="44" y="184" width="72" height="12" rx="2" fill="#bdbdbd"/>
 </svg>

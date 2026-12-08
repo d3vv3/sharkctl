@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # the arm runner image is not guaranteed to have these
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq dpkg-dev cmake build-essential
+
+      - name: Check that the tag matches Cargo.toml
+        id: version
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sharkctl") | .version')"
+          case "$version$GITHUB_REF_NAME" in
+            *-*)
+              echo "prerelease tags are not supported (rpm versions cannot contain '-')" >&2
+              exit 1
+              ;;
+          esac
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.arch }}
+
+      - name: Install packaging tools
+        run: |
+          cargo install --locked cargo-deb --version 3.8.0
+          cargo install --locked cargo-generate-rpm --version 0.21.1
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Generate shell completions
+        run: |
+          mkdir -p target/completions
+          target/release/sharkctl completions bash > target/completions/sharkctl.bash
+          target/release/sharkctl completions zsh > target/completions/_sharkctl
+          target/release/sharkctl completions fish > target/completions/sharkctl.fish
+
+      - name: Build the .deb
+        run: cargo deb --no-build
+
+      - name: Build the .rpm
+        run: cargo generate-rpm
+
+      - name: Build the tarball
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          name="sharkctl-${VERSION}-${ARCH}-linux"
+          mkdir -p "dist/$name/completions"
+          cp target/release/sharkctl README.md LICENSE "dist/$name/"
+          cp target/completions/* "dist/$name/completions/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+
+      - name: Collect the files
+        run: |
+          mkdir -p out
+          cp dist/*.tar.gz target/debian/*.deb target/generate-rpm/*.rpm out/
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: out
+
+      - name: Write SHA256SUMS
+        working-directory: out
+        run: |
+          sha256sum -- *.tar.gz *.deb *.rpm > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --generate-notes \
+            --title "$GITHUB_REF_NAME"

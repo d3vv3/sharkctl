@@ -8,7 +8,37 @@
 
 sharkctl logs in to your Surfshark account, picks a server and hands the connection to NetworkManager. No official app needed. It does WireGuard and OpenVPN, over UDP or TCP.
 
-It used to be called mako. If you used mako before, sharkctl picks up your old setup on its own. See "Upgrading from mako" below.
+## Install
+
+sharkctl only runs on Linux for now. There's no macOS or Windows build.
+
+Grab the file for your system from the [Releases](https://github.com/d3vv3/sharkctl/releases) page.
+
+Fedora:
+
+```
+sudo dnf install ./sharkctl-*.rpm
+```
+
+Ubuntu and Debian:
+
+```
+sudo apt install ./sharkctl_*.deb
+```
+
+Any other Linux: unpack the `.tar.gz` and put `sharkctl` somewhere on your `PATH`. The shell completions are in the `completions` folder.
+
+There are builds for x86_64 and aarch64. Every release has a `SHA256SUMS` file. To check your download, put it in the same folder and run:
+
+```
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+### From source
+
+```
+cargo install --path .
+```
 
 ## What you need
 
@@ -16,12 +46,6 @@ It used to be called mako. If you used mako before, sharkctl picks up your old s
 - NetworkManager-openvpn, if you want OpenVPN (tested with 1.12.5 on Fedora 45)
 - WireGuard support, in the kernel or in NetworkManager
 - A Surfshark account
-
-## Install
-
-```
-cargo install --path .
-```
 
 ## Log in
 
@@ -123,16 +147,6 @@ secret-tool clear application sharkctl state-dir <path>
 ```
 
 Then log in again.
-
-## Upgrading from mako
-
-The first time you run sharkctl, it moves your old mako folders to the new names and prints a line for each one. It never overwrites anything. If a sharkctl folder already exists, the old one stays where it is. If a move fails, you get a warning telling you to move it by hand.
-
-Your secrets move into the keyring the first time you run a command that needs them, like whoami. Until then, status skips the IP check and tells you to run whoami.
-
-VPN connections started by mako still show up in status, and disconnect still stops them.
-
-`MAKO_HOME` isn't read anymore. Use `SHARKCTL_HOME`.
 
 ## Permissions
 

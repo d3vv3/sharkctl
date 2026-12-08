@@ -27,19 +27,17 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// The standard dirs, and with them the move of any dirs of the tool's former name,
-    /// `mako`. `SHARKCTL_HOME` selects exact dirs, so nothing is moved then.
+    /// The standard XDG dirs (and `~/.cert`); `SHARKCTL_HOME` selects exact dirs instead.
     pub fn discover() -> Result<Paths> {
         if let Some(root) = std::env::var_os("SHARKCTL_HOME").filter(|v| !v.is_empty()) {
             return Ok(Paths::under(Path::new(&root)));
         }
-        let paths = Paths::standard("sharkctl")?;
-        migrate_legacy_dirs(&Paths::standard("mako")?, &paths);
-        Ok(paths)
+        Paths::standard()
     }
 
-    /// The XDG dirs (and `~/.cert`) of an app called `name`.
-    fn standard(name: &str) -> Result<Paths> {
+    /// The XDG dirs (and `~/.cert`) of sharkctl.
+    fn standard() -> Result<Paths> {
+        let name = "sharkctl";
         let dirs = directories::ProjectDirs::from("", "", name)
             .ok_or_else(|| anyhow!("cannot determine home directory - set SHARKCTL_HOME"))?;
         let home = directories::BaseDirs::new()
@@ -81,60 +79,6 @@ impl Paths {
     pub fn configs_dir(&self) -> PathBuf {
         self.data.join("configs")
     }
-}
-
-/// Moves each dir of `old` that has no counterpart in `new` to its new place, and returns the
-/// old paths that moved. Never merges or overwrites. A dir that cannot be checked or moved
-/// (another filesystem, permissions) is a warning, so a command can go on with the new dir.
-pub fn migrate_legacy_dirs(old: &Paths, new: &Paths) -> Vec<PathBuf> {
-    migrate_legacy_dirs_to(old, new, &mut io::stderr())
-}
-
-fn migrate_legacy_dirs_to(old: &Paths, new: &Paths, out: &mut dyn Write) -> Vec<PathBuf> {
-    let pairs = [
-        (&old.config, &new.config),
-        (&old.state, &new.state),
-        (&old.cache, &new.cache),
-        (&old.data, &new.data),
-        (&old.cert, &new.cert),
-    ];
-    let mut moved = Vec::new();
-    for (from, to) in pairs {
-        let wanted = match (from.try_exists(), to.try_exists()) {
-            (Ok(from_there), Ok(to_there)) => from_there && !to_there,
-            (Err(e), _) | (_, Err(e)) => {
-                let _ = writeln!(
-                    out,
-                    "warning: cannot check {} and {}: {e} - skipping",
-                    from.display(),
-                    to.display()
-                );
-                false
-            }
-        };
-        if !wanted {
-            continue;
-        }
-        match fs::rename(from, to) {
-            Ok(()) => {
-                let _ = writeln!(out, "moved {} to {}", from.display(), to.display());
-                moved.push(from.clone());
-            }
-            // another process moved it first
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !from.exists() => {}
-            Err(e) => {
-                let _ = writeln!(
-                    out,
-                    "warning: cannot move {} to {}: {e} - move {} to {} by hand",
-                    from.display(),
-                    to.display(),
-                    from.display(),
-                    to.display()
-                );
-            }
-        }
-    }
-    moved
 }
 
 pub(crate) const REDACTED: &str = "<redacted>";
@@ -601,83 +545,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = Paths::under(dir.path());
         (dir, p)
-    }
-
-    #[test]
-    fn migrate_moves_missing_dirs_only() {
-        let root = tempfile::tempdir().unwrap();
-        let old = Paths::under(&root.path().join("old"));
-        let new = Paths::under(&root.path().join("new"));
-        for dir in [&old.config, &old.state, &old.cache, &old.data, &old.cert] {
-            fs::create_dir_all(dir).unwrap();
-            fs::write(dir.join("marker"), "old").unwrap();
-        }
-        fs::create_dir_all(&new.cache).unwrap();
-        fs::write(new.cache.join("marker"), "new").unwrap();
-
-        let moved = migrate_legacy_dirs_to(&old, &new, &mut Vec::new());
-
-        assert_eq!(
-            moved,
-            [&old.config, &old.state, &old.data, &old.cert].map(|p| p.clone())
-        );
-        for dir in [&new.config, &new.state, &new.data, &new.cert] {
-            assert_eq!(fs::read_to_string(dir.join("marker")).unwrap(), "old");
-        }
-        for dir in [&old.config, &old.state, &old.data, &old.cert] {
-            assert!(!dir.exists());
-        }
-        // the pre-existing new dir is untouched and the old one is not merged into it
-        assert_eq!(fs::read_to_string(new.cache.join("marker")).unwrap(), "new");
-        assert_eq!(fs::read_to_string(old.cache.join("marker")).unwrap(), "old");
-        // nothing left to move the second time
-        assert!(migrate_legacy_dirs_to(&old, &new, &mut Vec::new()).is_empty());
-    }
-
-    #[test]
-    fn migrate_warns_and_goes_on_when_rename_fails() {
-        let root = tempfile::tempdir().unwrap();
-        let old = Paths::under(&root.path().join("old"));
-        let mut new = Paths::under(&root.path().join("new"));
-        fs::create_dir_all(&old.config).unwrap();
-        fs::create_dir_all(&old.state).unwrap();
-        fs::create_dir_all(root.path().join("new")).unwrap();
-        // the parent of the new config dir is missing, so only that rename fails
-        new.config = root.path().join("missing-parent").join("config");
-
-        let mut out = Vec::new();
-        let moved = migrate_legacy_dirs_to(&old, &new, &mut out);
-
-        assert_eq!(moved, vec![old.state.clone()]);
-        assert!(old.config.exists());
-        assert!(new.state.exists());
-        let out = String::from_utf8(out).unwrap();
-        let by_hand = format!(
-            "move {} to {} by hand",
-            old.config.display(),
-            new.config.display()
-        );
-        assert!(out.contains("warning: cannot move "), "{out}");
-        assert!(out.contains(&by_hand), "{out}");
-    }
-
-    #[test]
-    fn migrate_warns_and_goes_on_when_a_dir_cannot_be_checked() {
-        let root = tempfile::tempdir().unwrap();
-        let old = Paths::under(&root.path().join("old"));
-        let mut new = Paths::under(&root.path().join("new"));
-        fs::create_dir_all(&old.state).unwrap();
-        fs::create_dir_all(root.path().join("new")).unwrap();
-        // a path below a regular file: checking it fails with "not a directory"
-        fs::write(root.path().join("file"), "").unwrap();
-        new.config = root.path().join("file").join("config");
-
-        let mut out = Vec::new();
-        let moved = migrate_legacy_dirs_to(&old, &new, &mut out);
-
-        assert_eq!(moved, vec![old.state.clone()]);
-        let out = String::from_utf8(out).unwrap();
-        assert!(out.contains("warning: cannot check "), "{out}");
     }
 
     #[test]

@@ -21,8 +21,6 @@ use crate::cancel;
 pub type Settings = HashMap<String, HashMap<String, OwnedVariant>>;
 
 const NAME_PREFIX: &str = "sharkctl-";
-/// Connections made by v1, when the tool was called mako, are still ours to stop.
-const LEGACY_NAME_PREFIX: &str = "mako-";
 const WG_INTERFACE: &str = "sharkctl-wg";
 pub const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(30);
 const DEACTIVATION_WAIT: Duration = Duration::from_secs(5);
@@ -360,9 +358,9 @@ async fn active_proxy(
         .await
 }
 
-/// Whether a connection id was made by this tool: the current prefix or the legacy one.
+/// Whether a connection id was made by this tool.
 pub fn is_ours(id: &str) -> bool {
-    id.starts_with(NAME_PREFIX) || id.starts_with(LEGACY_NAME_PREFIX)
+    id.starts_with(NAME_PREFIX)
 }
 
 /// Active connections that are ours. Entries that vanish mid-listing are skipped.
@@ -601,12 +599,11 @@ mod tests {
     use zbus::fdo;
 
     #[test]
-    fn is_ours_matches_new_and_legacy_prefix() {
+    fn is_ours_matches_the_prefix() {
         assert!(is_ours("sharkctl-de-fra-wg"));
-        assert!(is_ours("mako-de-fra-udp"));
         assert!(!is_ours("sharkctl"));
         assert!(!is_ours("Wired connection 1"));
-        assert!(!is_ours("my-mako-vpn"));
+        assert!(!is_ours("my-sharkctl-vpn"));
     }
 
     fn wg() -> WgProfile {
