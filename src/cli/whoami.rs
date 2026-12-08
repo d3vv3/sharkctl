@@ -9,9 +9,6 @@ pub fn run(ctx: &mut Ctx) -> anyhow::Result<()> {
 
 pub fn render_whoami(me: &Me, s: &Session) -> String {
     let mut out = format!("email: {}\n", me.email.as_deref().unwrap_or("unknown"));
-    if let Some(exp) = me.subscription_expiry() {
-        out += &format!("subscription expires: {exp}\n");
-    }
     let creds = if s.service_credentials.is_some() {
         "yes"
     } else {

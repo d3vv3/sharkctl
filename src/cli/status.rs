@@ -144,6 +144,7 @@ mod tests {
         IpInfo {
             ip: "1.2.3.4".into(),
             isp: None,
+            country_code: Some("DE".into()),
             country: Some("Germany".into()),
             city: Some("Frankfurt".into()),
             secured: Some(true),

@@ -131,11 +131,10 @@ fn me_parses_service_credentials() {
     assert_eq!(
         me.service_credentials,
         Some(ServiceCredentials {
-            username: "svc-user".into(),
-            password: "svc-pass".into()
+            username: "svc-user-example".into(),
+            password: "svc-pass-example".into()
         })
     );
-    assert_eq!(me.subscription_expiry(), Some("2027-06-30T12:00:00.000Z"));
 }
 
 #[test]
@@ -157,8 +156,6 @@ fn me_tolerates_unknown_fields() {
     let mut api = Api::new(&server.url(), Some(tokens("t", "r"))).unwrap();
     let me = api.me().unwrap();
     assert!(me.email.is_none() && me.service_credentials.is_none());
-    assert_eq!(me.subscription_expiry(), None);
-    assert!(me.extra.contains_key("newThing"));
 }
 
 #[test]
@@ -201,7 +198,10 @@ fn login_flow_with_2fa_stores_tokens_and_credentials() {
     me.assert();
     let saved = Session::load(&ctx.paths).unwrap();
     assert_eq!(saved.tokens, Some(fixture_tokens()));
-    assert_eq!(saved.service_credentials.unwrap().username, "svc-user");
+    assert_eq!(
+        saved.service_credentials.unwrap().username,
+        "svc-user-example"
+    );
 }
 
 #[test]
@@ -336,7 +336,6 @@ fn whoami_output() {
     assert_eq!(
         render_whoami(&me, &s),
         "email: user@example.com\n\
-         subscription expires: 2027-06-30T12:00:00.000Z\n\
          service credentials: yes\n\
          wireguard key expires: 2026-12-20T00:00:00Z\n"
     );
@@ -372,9 +371,10 @@ fn create_login_code_parses_fixture() {
         .create();
     let mut api = Api::new(&server.url(), None).unwrap();
     let code = api.create_login_code().unwrap();
-    assert_eq!(code.code, "ABC123");
-    assert_eq!(code.hash, "9f2c4e7a1b3d5f60718293a4b5c6d7e8");
-    assert_eq!(code.expires_at, "2026-12-08T12:00:00.000Z");
+    assert_eq!(code.code, "123456");
+    assert_eq!(code.hash, "0".repeat(64));
+    assert_eq!(code.expires_after, Some(300));
+    assert_eq!(code.expires_at, None);
     m.assert();
 }
 
@@ -497,10 +497,13 @@ fn code_login_flow_stores_tokens_and_credentials() {
     .unwrap();
     ctx.save().unwrap();
     me.assert();
-    assert_eq!(shown.as_deref(), Some("ABC123"));
+    assert_eq!(shown.as_deref(), Some("123456"));
     let saved = Session::load(&ctx.paths).unwrap();
     assert_eq!(saved.tokens, Some(tokens("t", "r")));
-    assert_eq!(saved.service_credentials.unwrap().username, "svc-user");
+    assert_eq!(
+        saved.service_credentials.unwrap().username,
+        "svc-user-example"
+    );
 }
 
 #[test]
@@ -526,14 +529,34 @@ fn code_login_flow_failure_keeps_old_session() {
     assert_eq!(ctx.api.tokens(), Some(&tokens("old", "old-r")));
 }
 
+fn secs_left(code: &LoginCode) -> Duration {
+    expiry_deadline(code) - Instant::now()
+}
+
 #[test]
-fn expiry_deadline_falls_back_to_five_minutes() {
+fn expiry_deadline_uses_expires_after_from_fixture() {
+    let left = secs_left(&login_code());
+    assert!(left > Duration::from_secs(295) && left <= Duration::from_secs(300));
+}
+
+#[test]
+fn expiry_deadline_prefers_expires_after_over_expires_at() {
     let mut code = login_code();
-    for unparsable in ["", "tomorrow"] {
-        code.expires_at = unparsable.into();
-        let left = expiry_deadline(&code) - Instant::now();
+    code.expires_after = Some(60);
+    code.expires_at = Some("2099-01-01T00:00:00Z".into());
+    let left = secs_left(&code);
+    assert!(left > Duration::from_secs(55) && left <= Duration::from_secs(60));
+}
+
+#[test]
+fn expiry_deadline_falls_back_to_expires_at_then_five_minutes() {
+    let mut code = login_code();
+    code.expires_after = None;
+    code.expires_at = Some("2001-01-01T00:00:00Z".into());
+    assert!(expiry_deadline(&code) <= Instant::now());
+    for unparsable in [None, Some(String::new()), Some("tomorrow".to_string())] {
+        code.expires_at = unparsable;
+        let left = secs_left(&code);
         assert!(left > Duration::from_secs(295) && left <= Duration::from_secs(300));
     }
-    code.expires_at = "2001-01-01T00:00:00Z".into();
-    assert!(expiry_deadline(&code) <= Instant::now());
 }

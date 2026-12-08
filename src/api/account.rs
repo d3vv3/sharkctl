@@ -1,5 +1,5 @@
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::{Api, ApiError};
 use crate::store::ServiceCredentials;
@@ -22,18 +22,6 @@ pub struct Me {
     pub email: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub service_credentials: Option<ServiceCredentials>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-impl Me {
-    /// First string field whose name mentions expiry; the real field name is unconfirmed.
-    pub fn subscription_expiry(&self) -> Option<&str> {
-        self.extra
-            .iter()
-            .filter(|(k, _)| k.to_lowercase().contains("expir"))
-            .find_map(|(_, v)| v.as_str())
-    }
 }
 
 impl Api {

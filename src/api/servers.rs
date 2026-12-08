@@ -36,9 +36,11 @@ pub struct Cluster {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IpInfo {
     pub ip: String,
     pub isp: Option<String>,
+    pub country_code: Option<String>,
     pub country: Option<String>,
     pub city: Option<String>,
     pub secured: Option<bool>,

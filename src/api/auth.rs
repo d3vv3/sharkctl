@@ -20,8 +20,9 @@ pub enum LoginOutcome {
 pub struct LoginCode {
     pub code: String,
     pub hash: String,
-    #[serde(default)]
-    pub expires_at: String,
+    /// Seconds until the code expires; what the API sends.
+    pub expires_after: Option<u64>,
+    pub expires_at: Option<String>,
 }
 
 impl Api {
@@ -104,11 +105,17 @@ pub fn poll_until(
     }
 }
 
-/// When the code stops working; 5 minutes from now if `expires_at` is not RFC 3339.
+/// When the code stops working: `expires_after` seconds from now, else `expires_at`
+/// (RFC 3339), else 5 minutes.
 pub fn expiry_deadline(code: &LoginCode) -> Instant {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let left = parse_rfc3339(&code.expires_at).map_or(300, |t| (t - now).max(0));
-    Instant::now() + Duration::from_secs(left as u64)
+    let left = code.expires_after.unwrap_or_else(|| {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        code.expires_at
+            .as_deref()
+            .and_then(parse_rfc3339)
+            .map_or(300, |t| (t - now).max(0) as u64)
+    });
+    Instant::now() + Duration::from_secs(left)
 }

@@ -1,13 +1,39 @@
 {
-  "id": "00000000-0000-4000-8000-000000000000",
+  "userServices": [],
+  "daysAfterSignup": 11,
+  "admin": false,
   "email": "user@example.com",
-  "emailVerified": true,
-  "createdAt": "2020-01-01T00:00:00.000Z",
-  "subscriptionExpiresAt": "2027-06-30T12:00:00.000Z",
-  "twoFactorEnabled": true,
   "serviceCredentials": {
-    "username": "svc-user",
-    "password": "svc-pass"
+    "username": "svc-user-example",
+    "password": "svc-pass-example"
   },
-  "settings": {"locale": "en", "marketing": null}
+  "twoFactorAuth": {
+    "seedStats": {
+      "total": 10,
+      "enabled": 10
+    },
+    "type": "REDACTED",
+    "active": true,
+    "createdAt": "REDACTED",
+    "updatedAt": "REDACTED"
+  },
+  "roles": [],
+  "availableRoles": [],
+  "passwordUpdatedAt": "REDACTED",
+  "allowPromotion": true,
+  "language": "REDACTED",
+  "billingInfo": null,
+  "technologies": [
+    "REDACTED",
+    "REDACTED",
+    "REDACTED",
+    "REDACTED",
+    "REDACTED",
+    "REDACTED",
+    "REDACTED",
+    "REDACTED",
+    "REDACTED"
+  ],
+  "externalId": "REDACTED",
+  "id": "REDACTED"
 }

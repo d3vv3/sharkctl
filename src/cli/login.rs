@@ -9,7 +9,7 @@ use super::Ctx;
 use crate::{
     api::auth::{LoginCode, LoginOutcome, expiry_deadline, poll_until},
     backend::{Backend, nm::NmBackend},
-    servers::Cluster,
+    servers::{Cluster, IpInfo},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -97,6 +97,21 @@ pub fn country_code_for(clusters: &[Cluster], name: &str) -> Option<String> {
         .map(|c| c.country_code.clone())
 }
 
+/// The reported country code, upper-cased; only without one is the country name looked up
+/// in the clusters, which are fetched on demand.
+fn home_country_code(
+    info: &IpInfo,
+    clusters: impl FnOnce() -> anyhow::Result<Vec<Cluster>>,
+) -> anyhow::Result<String> {
+    if let Some(code) = info.country_code.as_deref().map(str::trim)
+        && !code.is_empty()
+    {
+        return Ok(code.to_ascii_uppercase());
+    }
+    let name = info.country.as_deref().context("no country reported")?;
+    country_code_for(&clusters()?, name).context("unknown country")
+}
+
 /// Remembers the country we are in as the home country. Only meaningful while no mako
 /// connection is up, since the VPN would report its own exit country. Best effort: any
 /// failure is skipped so it can never fail a login.
@@ -110,10 +125,9 @@ fn try_remember_home_country(ctx: &mut Ctx) -> anyhow::Result<()> {
     if NmBackend::new()?.active()?.is_some() {
         return Ok(());
     }
-    let country = ctx.api.ip_info()?.country.context("no country reported")?;
+    let info = ctx.api.ip_info()?;
     // not `load_clusters`: it prints warnings, and this step must stay silent
-    let clusters = ctx.api.clusters()?;
-    let code = country_code_for(&clusters, &country).context("unknown country")?;
+    let code = home_country_code(&info, || Ok(ctx.api.clusters()?))?;
     ctx.config.home_country = Some(code);
     ctx.config.save(&ctx.paths)
 }
@@ -138,6 +152,40 @@ mod tests {
             country_code: code.into(),
             ..Cluster::default()
         }
+    }
+
+    fn info(code: Option<&str>, country: Option<&str>) -> IpInfo {
+        IpInfo {
+            ip: "203.0.113.7".into(),
+            isp: None,
+            country_code: code.map(Into::into),
+            country: country.map(Into::into),
+            city: None,
+            secured: None,
+        }
+    }
+
+    #[test]
+    fn home_country_uses_reported_code_without_clusters() {
+        let got = home_country_code(&info(Some("es"), Some("Spain")), || {
+            panic!("fetched clusters")
+        });
+        assert_eq!(got.unwrap(), "ES");
+    }
+
+    #[test]
+    fn home_country_falls_back_to_name_lookup() {
+        let clusters = || Ok(vec![cluster("Spain", "ES")]);
+        for code in [None, Some(""), Some(" ")] {
+            let got = home_country_code(&info(code, Some("spain")), clusters);
+            assert_eq!(got.unwrap(), "ES", "{code:?}");
+        }
+    }
+
+    #[test]
+    fn home_country_errors_when_nothing_identifies_it() {
+        assert!(home_country_code(&info(None, None), || Ok(vec![])).is_err());
+        assert!(home_country_code(&info(None, Some("Spain")), || Ok(vec![])).is_err());
     }
 
     #[test]

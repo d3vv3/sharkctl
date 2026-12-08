@@ -70,6 +70,16 @@ fn api_ip_info_sends_bearer_and_parses() {
 }
 
 #[test]
+fn ip_info_parses_recorded_response() {
+    let info: mako::servers::IpInfo =
+        serde_json::from_str(include_str!("fixtures/server_user.json")).unwrap();
+    assert_eq!(info.country_code.as_deref(), Some("ES"));
+    assert_eq!(info.country.as_deref(), Some("Spain"));
+    assert_eq!(info.city.as_deref(), Some("Madrid"));
+    assert_eq!(info.secured, Some(false));
+}
+
+#[test]
 fn api_ip_info_requires_login() {
     let (_d, _p, _s, mut api) = setup();
     assert!(matches!(api.ip_info(), Err(ApiError::NotLoggedIn)));
