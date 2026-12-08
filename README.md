@@ -100,3 +100,4 @@ mako asks NetworkManager to add and activate connections. If your user is in the
 1. Store session secrets in the system keyring instead of `session.json`.
 2. Ctrl-C during `connect` removes the half-made connection.
 3. Plain `locations` output: aligned columns with a styled header row, no box-drawing table.
+4. `--protocol openvpn` silently means UDP. Make the choice explicit (accept only `openvpn-udp`/`openvpn-tcp`, or say which one was picked).
