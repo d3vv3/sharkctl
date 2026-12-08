@@ -89,10 +89,10 @@ Auth
   the body; then `POST /v1/auth/activate {otp}` with `Bearer token` ->
   200/204. Prompt for the code.
 - Code login: `POST /v1/account/authorization/create` ->
-  `{code, hash, expiresAt}`; show the code, the user approves it in
+  `{code, hash, expiresAfter}` (seconds); show the code, the user approves it in
   another logged-in Surfshark app/site; poll `POST /v1/auth/remote
   {hash}` every ~3s -> 404 pending, 200 `{token, renewToken}`; stop at
-  expiresAt.
+  expiresAfter seconds.
 - Renew: `POST /v1/auth/renew` with `Bearer renewToken` -> new pair;
   400/401 -> "log in again".
 - Logout: `POST /v1/auth/logout`; always wipe local session too.
@@ -150,7 +150,7 @@ IP check
 ```
 mako login [--code]          # default: email + password (+ 2FA prompt)
 mako logout
-mako whoami                  # email, subscription expiry, service creds present, WG key expiry
+mako whoami                  # email, service creds present, WG key expiry (the API has no subscription expiry)
 
 mako locations [--country DE] [--city NAME] [--type generic|static|obfuscated]
                [--p2p] [--protocol wireguard|openvpn] [--sort load|name] [--json]
@@ -167,8 +167,12 @@ mako completions <shell>
 
 TARGET resolution (only among clusters usable with the chosen protocol;
 obfuscated = OpenVPN only): exact short host (`de-fra`), full hostname,
-country code (`de`), city, country name; case-insensitive. Several
-matches -> lowest load, and print which was picked. No TARGET -> last
+country code (`de`), short-name prefix, city, country name;
+case-insensitive. Several matches -> lowest load, and print which was
+picked. In the country, prefix, city and country-name tiers, generic
+servers win over static ones, even a less loaded static one; obfuscated
+servers come last. A static server is used when named (short name or
+hostname). No TARGET -> last
 used target, else `home-country` from config, else error with hint.
 `home-country` is set on first login from `/v1/server/user` only if no
 VPN is active (the IP check would otherwise report the VPN's country).
@@ -181,8 +185,8 @@ VPN is active (the IP check would otherwise report the VPN's country).
   last target. Never the account password.
 - `~/.cache/mako/servers.json` - cluster list + fetch time; refresh if
   older than 1h, on `--force`, or when a target is not found.
-- `~/.local/share/mako/openvpn/ca.crt`, `ta.key` - extracted from the
-  zip. See SELinux risk below.
+- `~/.cert/mako/ca.crt`, `ta.key` - extracted from the zip. They live
+  in `~/.cert` so SELinux lets NetworkManager read them.
 - `mako fetch` output (the "collect all configs" goal):
   `~/.local/share/mako/configs/wireguard/<short>.conf` (wg-quick format,
   contains private key -> 0600) and
@@ -290,3 +294,12 @@ rpassword, anyhow, comfy-table. Dev: mockito, tempfile.
 
 Table layout, error type design, cache TTL, poll intervals, exact
 D-Bus plumbing, exact NetworkManager-openvpn key names.
+
+## Changes during implementation
+
+- Code login returns `expiresAfter` (seconds), not `expiresAt`.
+- `whoami` shows no subscription expiry; the API has no such field.
+- The OpenVPN CA and ta files live in `~/.cert/mako/`, not under
+  `~/.local/share/mako/`, because of the SELinux risk above.
+- Target resolution prefers generic servers over static ones in the
+  country, prefix, city and name tiers.
