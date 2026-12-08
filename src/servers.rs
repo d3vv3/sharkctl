@@ -80,16 +80,18 @@ pub fn resolve<'a>(
 ) -> Result<&'a Cluster, ResolveError> {
     let t = target.trim();
     for (i, tier) in TIERS.into_iter().enumerate() {
-        // obfuscated hosts report load 0; only an exact name (tiers 0-1) may pick one
+        // Outside an exact name (tiers 0-1): generic servers first, then static, with
+        // obfuscated (which report load 0) last, and the lowest load within each.
         let best = cs
             .iter()
             .filter(|c| supports(c, p) && tier(c, t))
             .min_by_key(|c| {
-                (
-                    i >= 2 && c.kind == "obfuscated",
-                    c.load,
-                    c.kind != "generic",
-                )
+                let rank = match (i, c.kind.as_str()) {
+                    (0 | 1, _) | (_, "generic") => 0,
+                    (_, "obfuscated") => 2,
+                    _ => 1,
+                };
+                (rank, c.load, c.kind != "generic")
             });
         if let Some(c) = best {
             return Ok(c);
@@ -263,6 +265,62 @@ mod tests {
             cluster("de-fra", "DE", "Germany", "Frankfurt", "generic", 10),
         ];
         assert_eq!(short_name(resolve(&cs, "de", WG).unwrap()), "de-fra");
+    }
+
+    #[test]
+    fn resolve_prefers_generic_over_less_loaded_static() {
+        let cs = [
+            cluster("de-fra-st003", "DE", "Germany", "Frankfurt", "static", 0),
+            cluster("de-fra", "DE", "Germany", "Frankfurt", "generic", 40),
+        ];
+        for target in ["de", "Frankfurt", "Germany"] {
+            assert_eq!(short_name(resolve(&cs, target, WG).unwrap()), "de-fra");
+        }
+        // prefix tier: the country code differs from the hostname prefix
+        let cs = [
+            cluster(
+                "uk-lon-st001",
+                "GB",
+                "United Kingdom",
+                "London",
+                "static",
+                0,
+            ),
+            cluster("uk-lon", "GB", "United Kingdom", "London", "generic", 50),
+        ];
+        assert_eq!(short_name(resolve(&cs, "uk", WG).unwrap()), "uk-lon");
+    }
+
+    #[test]
+    fn resolve_uses_lowest_load_static_when_tier_has_no_generic() {
+        let cs = [
+            cluster("de-fra-st001", "DE", "Germany", "Frankfurt", "static", 30),
+            cluster("de-fra-st003", "DE", "Germany", "Frankfurt", "static", 5),
+            cluster(
+                "de-fra-mp001",
+                "DE",
+                "Germany",
+                "Frankfurt",
+                "obfuscated",
+                0,
+            ),
+        ];
+        let c = resolve(&cs, "de", Protocol::OpenVpnUdp).unwrap();
+        assert_eq!(short_name(c), "de-fra-st003");
+    }
+
+    #[test]
+    fn resolve_exact_static_name_still_picks_static() {
+        let cs = [
+            cluster("de-fra-st003", "DE", "Germany", "Frankfurt", "static", 90),
+            cluster("de-fra", "DE", "Germany", "Frankfurt", "generic", 1),
+        ];
+        assert_eq!(
+            short_name(resolve(&cs, "de-fra-st003", WG).unwrap()),
+            "de-fra-st003"
+        );
+        let c = resolve(&cs, "de-fra-st003.prod.surfshark.com", WG).unwrap();
+        assert_eq!(short_name(c), "de-fra-st003");
     }
 
     #[test]
