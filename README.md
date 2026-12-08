@@ -48,6 +48,18 @@ Settings: `default-protocol`, `cleanweb`, `home-country`, `api-base-url`, `mtu`.
 
 With no target, `connect` uses the last target, then `home-country`.
 
+`--protocol openvpn` on `locations` and `fetch` covers both UDP and TCP. `connect` takes `openvpn-udp` or `openvpn-tcp`.
+
+## Locations output
+
+`mako locations` prints plain columns: Name, Country, City, Type, Load and Protocols. Columns are separated by two spaces and Load is right-aligned. The header is bold only when the output is a terminal and `NO_COLOR` is unset or empty. Piped output has no escape codes. `--json` is unchanged.
+
+## Ctrl-C during connect
+
+- Early on (looking up the server, calling the API), Ctrl-C exits at once with code 130.
+- Once mako starts changing connections, the first Ctrl-C prints `cancelling...`. mako removes the half-made connection and exits with 130: `mako: connect cancelled - not connected to the VPN`. If the cleanup fails, the message ends with `run mako disconnect`.
+- A second Ctrl-C exits at once. A mako connection may be left, so run `mako disconnect`.
+
 ## How a target is chosen
 
 mako tries these in order and stops at the first match:
@@ -66,7 +78,7 @@ Matching ignores case. If several servers match, mako takes the one with the low
 | Path | What |
 | --- | --- |
 | `~/.config/mako/config.toml` | settings |
-| `~/.local/state/mako/session.json` | login session (mode 0600) |
+| `~/.local/state/mako/session.json` | last target and connection info, no secrets (mode 0600) |
 | `~/.cache/mako/servers.json` | cached server list |
 | `~/.cert/mako/` | OpenVPN CA and tls-auth key |
 | `~/.local/share/mako/configs/` | output of `mako fetch` |
@@ -78,10 +90,29 @@ Set `MAKO_HOME` to move all of these under one directory.
 ## Security
 
 - Your account password is never stored.
-- `session.json` holds the login tokens, the WireGuard private key and the OpenVPN service credentials. It is readable only by you.
+- The login tokens, the WireGuard private key and the OpenVPN service credentials are kept in the system keyring (see below), not in `session.json`.
 - Secrets go to NetworkManager over D-Bus. They never appear on a command line.
 - Connections are volatile. They are never written to `/etc/NetworkManager` and disappear when NetworkManager restarts.
 - `mako key show` never prints the private key.
+
+## Keyring
+
+mako stores its secrets in the Secret Service keyring (the `default` collection, which is the `login` keyring in GNOME Keyring). There is one item per state directory, labelled `mako session secrets`, with the attributes `application = mako-vpn` and `state-dir`. It holds the login tokens, the WireGuard private key and the OpenVPN service credentials. `session.json` keeps only the last target and the connection info.
+
+There is no plain-file fallback.
+
+- If the keyring is unavailable or locked, mako fails with `cannot use the system keyring (<reason>) - unlock it, e.g. by logging in to the desktop, and retry`.
+- With a desktop session (`WAYLAND_DISPLAY` or `DISPLAY` is set), mako asks the keyring to unlock. Without one, for example over SSH, it fails at once.
+- `disconnect` always works. It never needs the keyring. Neither do `locations`, `config`, `completions` and `fetch --protocol openvpn`.
+- `status` without the keyring prints the connection info, warns `keyring unavailable - skipping IP check` and exits 0.
+
+Upgrading from v1: the first command that needs secrets moves them from `session.json` to the keyring and prints `moved secrets from session.json to the system keyring`. If the keyring fails, `session.json` is left as it was. Until the move, `status` skips the IP check and tells you to run `mako whoami`.
+
+If the item is corrupt, mako says so. Remove it and log in again:
+
+```
+secret-tool clear application mako-vpn
+```
 
 ## Polkit
 
@@ -94,10 +125,3 @@ mako asks NetworkManager to add and activate connections. If your user is in the
 - No kill switch.
 - No multi-hop.
 - Old WireGuard keys are not removed from your Surfshark account.
-
-## Next iteration
-
-1. Store session secrets in the system keyring instead of `session.json`.
-2. Ctrl-C during `connect` removes the half-made connection.
-3. Plain `locations` output: aligned columns with a styled header row, no box-drawing table.
-4. `--protocol openvpn` silently means UDP. Make the choice explicit (accept only `openvpn-udp`/`openvpn-tcp`, or say which one was picked).

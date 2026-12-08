@@ -304,3 +304,58 @@ D-Bus plumbing, exact NetworkManager-openvpn key names.
   `~/.local/share/mako/`, because of the SELinux risk above.
 - Target resolution prefers generic servers over static ones in the
   country, prefix, city and name tiers.
+
+## Changes in v2
+
+- **Keyring.** Session secrets (tokens, WireGuard key, OpenVPN service
+  credentials) live in the Freedesktop Secret Service, in the `default`
+  collection (`login` in gnome-keyring), never in `session.json`. One
+  item per state dir: label `mako session secrets`, attributes
+  `application = mako-vpn` and `state-dir` (absolute path). The secret is
+  JSON. There is no plain-file fallback.
+- **Public file.** `session.json` keeps `last_target`, `connected_at` and
+  `connected_name`. Writes read the file as a JSON map, change only those
+  keys, keep any other key and write 0600 atomically.
+- **Who needs the keyring.** Required: `login`, `logout`, `whoami`,
+  `connect`, `key show|rotate`, and `fetch` when WireGuard is included.
+  Optional: `status`. Never: `disconnect`, `fetch --protocol openvpn`,
+  `locations`, `config`, `completions`.
+- **Locked or missing keyring.** A required load unlocks the keyring only
+  if `WAYLAND_DISPLAY` or `DISPLAY` is set, so it cannot hang over SSH.
+  Otherwise it fails with `cannot use the system keyring (<reason>) -
+  unlock it, e.g. by logging in to the desktop, and retry`. `status` never
+  unlocks: it prints the connection info, warns `keyring unavailable -
+  skipping IP check` and exits 0.
+- **Corrupt item.** Fails with `the mako keyring item is corrupt - remove
+  it with: secret-tool clear application mako-vpn`, with no parser text.
+- **Migration.** The first required load that finds v1 secret keys in
+  `session.json` writes them to the keyring (merged with any existing
+  item, file values win), then removes the keys from the file and prints
+  `moved secrets from session.json to the system keyring`. If the keyring
+  fails, the file is unchanged. `status` does not migrate. While v1 keys
+  remain it skips the IP check, because renewed tokens could not be saved,
+  and warns `secrets not moved to the keyring yet - run mako whoami once;
+  skipping IP check`. Other saves leave the secret item alone and warn
+  `not saving login changes until secrets are moved to the keyring - run
+  mako whoami`.
+- **Save order.** Changed secrets are saved before the public file, or the
+  item is deleted when all are empty. The public file is written only if
+  its part changed.
+- **Ctrl-C during `connect`.** The handler is installed once, only in
+  `connect`. Before mako changes connections, Ctrl-C exits 130 at once. From
+  just before the old mako connections are deactivated until activation
+  settles, the first Ctrl-C prints `cancelling...`. The code checks the flag
+  while waiting and around `add_and_activate`. An activation that succeeds
+  with the flag set counts as cancelled and is deactivated. The result is
+  `ConnectError::Cancelled`: exit 130 and `mako: connect cancelled - not
+  connected to the VPN`, with ` - run mako disconnect` added if the cleanup
+  failed. Nothing is recorded and OpenVPN credentials are kept. A second
+  Ctrl-C exits 130 at once with `stopped - a mako connection may be left,
+  run mako disconnect`.
+- **`locations` output.** Plain columns (Name, Country, City, Type, Load,
+  Protocols) with two spaces between them. `Load` is right-aligned and
+  there are no borders or trailing spaces. The header is bold only when
+  stdout is a terminal and `NO_COLOR` is unset or empty.
+- **`--protocol openvpn`.** On `locations` it filters servers that support
+  OpenVPN. On `fetch` it writes both UDP and TCP files. `connect` takes
+  `openvpn-udp` or `openvpn-tcp`. The help text says so.

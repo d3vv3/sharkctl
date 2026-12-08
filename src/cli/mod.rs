@@ -121,6 +121,7 @@ pub enum ConfigAction {
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListProtocol {
     Wireguard,
+    /// Servers that support OpenVPN (UDP and TCP; `connect` takes openvpn-udp or openvpn-tcp)
     Openvpn,
 }
 
@@ -133,6 +134,7 @@ pub enum Sort {
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FetchProtocol {
     Wireguard,
+    /// OpenVPN files for both UDP and TCP (`connect` takes openvpn-udp or openvpn-tcp)
     Openvpn,
     All,
 }

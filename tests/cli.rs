@@ -31,6 +31,27 @@ fn help_lists_all_commands() {
     }
 }
 
+#[test]
+fn openvpn_value_help_explains_udp_tcp() {
+    use clap::CommandFactory;
+
+    let cmd = mako::cli::Cli::command();
+    for name in ["locations", "fetch"] {
+        let sub = cmd.find_subcommand(name).unwrap();
+        let arg = sub
+            .get_arguments()
+            .find(|a| a.get_id() == "protocol")
+            .unwrap();
+        let value = arg
+            .get_possible_values()
+            .into_iter()
+            .find(|v| v.get_name() == "openvpn")
+            .unwrap();
+        let help = value.get_help().map(|h| h.to_string()).unwrap_or_default();
+        assert!(help.contains("UDP and TCP"), "{name}: {help:?}");
+    }
+}
+
 /// Where the binary keeps secrets in these tests; a seam that is missed fails on the missing
 /// session bus instead of reaching the real keyring.
 fn secrets_file(home: &std::path::Path) -> std::path::PathBuf {
