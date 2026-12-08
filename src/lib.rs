@@ -1,5 +1,6 @@
 pub mod api;
 pub mod backend;
+pub mod cancel;
 pub mod cli;
 pub mod openvpn;
 pub mod protocol;

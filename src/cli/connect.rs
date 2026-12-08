@@ -8,7 +8,7 @@ use crate::{
         Backend, Profile,
         nm::{ConnectError, NmBackend},
     },
-    openvpn,
+    cancel, openvpn,
     protocol::Protocol,
     servers::{ResolveError, load_clusters, resolve, short_name},
     store::{Config, Session},
@@ -22,6 +22,7 @@ pub fn run(
     protocol: Option<ConnectProtocol>,
     cleanweb: bool,
 ) -> Result<()> {
+    cancel::install()?;
     let protocol = match protocol {
         Some(ConnectProtocol::Wireguard) => Protocol::WireGuard,
         Some(ConnectProtocol::OpenvpnUdp) => Protocol::OpenVpnUdp,
@@ -537,6 +538,9 @@ mod tests {
         assert!(credentials_rejected(&failed("no-secrets")));
         assert!(!credentials_rejected(&failed("ip-config-invalid")));
         assert!(!credentials_rejected(&ConnectError::Timeout));
+        assert!(!credentials_rejected(&ConnectError::Cancelled {
+            left_active: true
+        }));
     }
 
     #[test]
@@ -579,6 +583,37 @@ mod tests {
         .unwrap_err();
 
         assert!(ctx.session.service_credentials.is_some());
+    }
+
+    #[test]
+    fn cancelled_connect_records_nothing_keeps_credentials() {
+        let mut server = Server::new();
+        clusters_mock(&mut server, DE);
+        let before = Session {
+            last_target: Some("us".into()),
+            ..with_credentials()
+        };
+        let (_dir, mut ctx) = ctx(&mut server, before);
+        seed_cert_files(&ctx);
+        let backend = Fake::failing(Some(ConnectError::Cancelled { left_active: false }));
+
+        let err = connect_with(
+            &mut ctx,
+            &backend,
+            Some("de"),
+            Some(Protocol::OpenVpnUdp),
+            false,
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            err.downcast_ref::<ConnectError>(),
+            Some(&ConnectError::Cancelled { left_active: false })
+        );
+        assert!(ctx.session.service_credentials.is_some());
+        assert_eq!(ctx.session.last_target.as_deref(), Some("us"));
+        assert_eq!(ctx.session.connected_name, None);
+        assert_eq!(ctx.session.connected_at, None);
     }
 
     #[test]

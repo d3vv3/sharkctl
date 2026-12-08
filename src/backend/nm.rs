@@ -16,6 +16,7 @@ use zbus::proxy::CacheProperties;
 use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, block_on};
 
 use super::{ActiveInfo, Backend, OvpnProfile, Profile, WgProfile};
+use crate::cancel;
 
 pub type Settings = HashMap<String, HashMap<String, OwnedVariant>>;
 
@@ -24,6 +25,8 @@ const WG_INTERFACE: &str = "mako-wg";
 pub const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(30);
 const DEACTIVATION_WAIT: Duration = Duration::from_secs(5);
 const DEACTIVATION_POLL: Duration = Duration::from_millis(100);
+/// The longest a wait goes without looking at the cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(200);
 
 const STATE_ACTIVATED: u32 = 2;
 const STATE_DEACTIVATED: u32 = 4;
@@ -75,6 +78,16 @@ pub enum ConnectError {
     Failed { reason: String },
     #[error("connection timed out after 30s")]
     Timeout,
+    #[error("connect cancelled - not connected to the VPN{}", disconnect_hint(*.left_active))]
+    Cancelled { left_active: bool },
+}
+
+fn disconnect_hint(left_active: bool) -> &'static str {
+    if left_active {
+        " - run mako disconnect"
+    } else {
+        ""
+    }
 }
 
 fn ov<'a>(v: impl Into<Variant<'a>>) -> anyhow::Result<OwnedVariant> {
@@ -267,12 +280,20 @@ fn reason_name(reason: u32) -> String {
     }
 }
 
-/// Consumes `(state, reason)` pairs until the connection is activated, deactivated, or time runs out.
-pub fn wait_activation(rx: &Receiver<(u32, u32)>, timeout: Duration) -> Result<(), ConnectError> {
+/// Consumes `(state, reason)` pairs until the connection is activated, deactivated, `cancel`
+/// turns true, or time runs out. It looks at `cancel` at least every `CANCEL_POLL`.
+pub fn wait_activation(
+    rx: &Receiver<(u32, u32)>,
+    timeout: Duration,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), ConnectError> {
     let deadline = Instant::now() + timeout;
     loop {
+        if cancel() {
+            return Err(ConnectError::Cancelled { left_active: false });
+        }
         let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left) {
+        match rx.recv_timeout(left.min(CANCEL_POLL)) {
             Ok((STATE_ACTIVATED, _)) => return Ok(()),
             Ok((STATE_DEACTIVATED, reason)) => {
                 return Err(ConnectError::Failed {
@@ -280,7 +301,10 @@ pub fn wait_activation(rx: &Receiver<(u32, u32)>, timeout: Duration) -> Result<(
                 });
             }
             Ok(_) => {}
-            Err(RecvTimeoutError::Timeout) => return Err(ConnectError::Timeout),
+            Err(RecvTimeoutError::Timeout) if left <= CANCEL_POLL => {
+                return Err(ConnectError::Timeout);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(ConnectError::Failed {
                     reason: "lost the state listener".into(),
@@ -290,15 +314,30 @@ pub fn wait_activation(rx: &Receiver<(u32, u32)>, timeout: Duration) -> Result<(
     }
 }
 
-/// Passes `result` through, calling `deactivate` first when it is an error.
+/// An activation that succeeded while the user cancelled still counts as cancelled.
+pub fn settle(result: Result<(), ConnectError>, cancelled: bool) -> Result<(), ConnectError> {
+    match result {
+        Ok(()) if cancelled => Err(ConnectError::Cancelled { left_active: false }),
+        other => other,
+    }
+}
+
+/// Passes `result` through, calling `deactivate` first when it is an error. `deactivate`
+/// returns true when the connection could not be removed; a `Cancelled` error records that.
 pub fn finish_activation(
     result: Result<(), ConnectError>,
-    deactivate: impl FnOnce(),
+    deactivate: impl FnOnce() -> bool,
 ) -> Result<(), ConnectError> {
-    if result.is_err() {
-        deactivate();
+    match result {
+        Err(ConnectError::Cancelled { .. }) => Err(ConnectError::Cancelled {
+            left_active: deactivate(),
+        }),
+        Err(e) => {
+            deactivate();
+            Err(e)
+        }
+        ok => ok,
     }
-    result
 }
 
 async fn nm_proxy(conn: &Connection) -> zbus::Result<NetworkManagerProxy<'static>> {
@@ -381,14 +420,20 @@ fn settle_deactivations(results: Vec<zbus::Result<()>>) -> zbus::Result<usize> {
     failure.map_or(Ok(done), Err)
 }
 
-/// Calls `done` every `interval` until it returns true; false if `timeout` ran out first.
-fn wait_until(timeout: Duration, interval: Duration, mut done: impl FnMut() -> bool) -> bool {
+/// Calls `done` every `interval` until it returns true; false if `timeout` ran out or
+/// `cancel` turned true first.
+fn wait_until(
+    timeout: Duration,
+    interval: Duration,
+    mut done: impl FnMut() -> bool,
+    cancel: &dyn Fn() -> bool,
+) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         if done() {
             return true;
         }
-        if Instant::now() >= deadline {
+        if cancel() || Instant::now() >= deadline {
             return false;
         }
         thread::sleep(interval);
@@ -489,33 +534,44 @@ impl NmBackend {
 impl Backend for NmBackend {
     fn connect(&self, p: &Profile) -> anyhow::Result<()> {
         let settings = nm_settings(p)?;
+        let _armed = cancel::arm();
+        let cancelled = ConnectError::Cancelled { left_active: false };
         let stopped = block_on(deactivate_all_mako(&self.conn))
             .context("cannot deactivate the current mako connection")?;
         if stopped > 0 {
             // the old connection still holds the shared `mako-wg` interface until it is gone;
             // on timeout carry on and let NetworkManager report any real conflict
-            wait_until(DEACTIVATION_WAIT, DEACTIVATION_POLL, || {
-                block_on(mako_active(&self.conn)).map_or(true, |left| left.is_empty())
-            });
+            wait_until(
+                DEACTIVATION_WAIT,
+                DEACTIVATION_POLL,
+                || block_on(mako_active(&self.conn)).map_or(true, |left| left.is_empty()),
+                &cancel::cancelled,
+            );
+        }
+        if cancel::cancelled() {
+            return Err(cancelled.into());
         }
         let active = block_on(add_and_activate(&self.conn, settings))
             .context("NetworkManager refused the connection")?;
-        let result = self
-            .watch_state(&active)
-            .map_err(|e| ConnectError::Failed {
-                reason: format!("{e:#}"),
-            })
-            .and_then(|rx| wait_activation(&rx, ACTIVATION_TIMEOUT));
+        let result = if cancel::cancelled() {
+            Err(cancelled)
+        } else {
+            self.watch_state(&active)
+                .map_err(|e| ConnectError::Failed {
+                    reason: format!("{e:#}"),
+                })
+                .and_then(|rx| wait_activation(&rx, ACTIVATION_TIMEOUT, &cancel::cancelled))
+        };
+        let result = settle(result, cancel::cancelled());
         let mut left_active = false;
         finish_activation(result, || {
             left_active = block_on(deactivate(&self.conn, &active)).is_err();
+            left_active
         })
-        .map_err(|e| {
-            if left_active {
-                anyhow!("{e} - run mako disconnect")
-            } else {
-                e.into()
-            }
+        .map_err(|e| match e {
+            ConnectError::Cancelled { .. } => e.into(),
+            _ if left_active => anyhow!("{e} - run mako disconnect"),
+            _ => e.into(),
         })
     }
 
@@ -896,6 +952,10 @@ mod tests {
         }
     }
 
+    fn never() -> bool {
+        false
+    }
+
     fn send_all(events: &[(u32, u32)]) -> Receiver<(u32, u32)> {
         let (tx, rx) = mpsc::channel();
         for e in events {
@@ -909,27 +969,27 @@ mod tests {
     #[test]
     fn wait_activation_ok() {
         let rx = send_all(&[(1, 0), (2, 0)]);
-        assert_eq!(wait_activation(&rx, Duration::from_secs(1)), Ok(()));
+        assert_eq!(wait_activation(&rx, Duration::from_secs(1), &never), Ok(()));
     }
 
     #[test]
     fn wait_activation_skips_intermediate_states() {
         let rx = send_all(&[(0, 0), (1, 0), (3, 0), (2, 1)]);
-        assert_eq!(wait_activation(&rx, Duration::from_secs(1)), Ok(()));
+        assert_eq!(wait_activation(&rx, Duration::from_secs(1), &never), Ok(()));
     }
 
     #[test]
     fn wait_activation_failed_reports_reason() {
         let rx = send_all(&[(1, 0), (4, 9)]);
         assert_eq!(
-            wait_activation(&rx, Duration::from_secs(1)),
+            wait_activation(&rx, Duration::from_secs(1), &never),
             Err(ConnectError::Failed {
                 reason: "no-secrets".into()
             })
         );
         let rx = send_all(&[(4, 99)]);
         assert_eq!(
-            wait_activation(&rx, Duration::from_secs(1)),
+            wait_activation(&rx, Duration::from_secs(1), &never),
             Err(ConnectError::Failed {
                 reason: "reason 99".into()
             })
@@ -940,7 +1000,7 @@ mod tests {
     fn wait_activation_times_out() {
         let rx = send_all(&[]);
         assert_eq!(
-            wait_activation(&rx, Duration::from_millis(10)),
+            wait_activation(&rx, Duration::from_millis(10), &never),
             Err(ConnectError::Timeout)
         );
     }
@@ -949,7 +1009,7 @@ mod tests {
     fn wait_activation_times_out_when_only_intermediate_states_arrive() {
         let rx = send_all(&[(1, 0)]);
         assert_eq!(
-            wait_activation(&rx, Duration::from_millis(10)),
+            wait_activation(&rx, Duration::from_millis(10), &never),
             Err(ConnectError::Timeout)
         );
     }
@@ -959,7 +1019,7 @@ mod tests {
         let (tx, rx) = mpsc::channel::<(u32, u32)>();
         drop(tx);
         assert!(matches!(
-            wait_activation(&rx, Duration::from_secs(1)),
+            wait_activation(&rx, Duration::from_secs(1), &never),
             Err(ConnectError::Failed { .. })
         ));
     }
@@ -992,7 +1052,10 @@ mod tests {
     #[test]
     fn finish_activation_deactivates_on_failure_and_timeout_only() {
         let calls = std::cell::Cell::new(0);
-        let count = || calls.set(calls.get() + 1);
+        let count = || {
+            calls.set(calls.get() + 1);
+            false
+        };
 
         assert_eq!(finish_activation(Ok(()), count), Ok(()));
         assert_eq!(calls.get(), 0);
@@ -1088,10 +1151,15 @@ mod tests {
     #[test]
     fn wait_until_returns_as_soon_as_done() {
         let mut calls = 0;
-        let ok = wait_until(Duration::from_secs(5), Duration::from_millis(1), || {
-            calls += 1;
-            calls == 3
-        });
+        let ok = wait_until(
+            Duration::from_secs(5),
+            Duration::from_millis(1),
+            || {
+                calls += 1;
+                calls == 3
+            },
+            &never,
+        );
         assert!(ok);
         assert_eq!(calls, 3);
     }
@@ -1102,7 +1170,8 @@ mod tests {
         assert!(!wait_until(
             Duration::from_millis(30),
             Duration::from_millis(5),
-            || false
+            || false,
+            &never
         ));
         assert!(start.elapsed() >= Duration::from_millis(30));
         assert!(start.elapsed() < Duration::from_secs(2));
@@ -1110,8 +1179,74 @@ mod tests {
 
     #[test]
     fn wait_until_checks_once_even_with_zero_timeout() {
-        assert!(wait_until(Duration::ZERO, Duration::from_millis(1), || {
-            true
-        }));
+        assert!(wait_until(
+            Duration::ZERO,
+            Duration::from_millis(1),
+            || true,
+            &never
+        ));
+    }
+
+    #[test]
+    fn wait_activation_cancelled_within_300ms() {
+        let rx = send_all(&[(1, 0)]);
+        let start = Instant::now();
+        let cancel = || start.elapsed() >= Duration::from_millis(100);
+        assert_eq!(
+            wait_activation(&rx, ACTIVATION_TIMEOUT, &cancel),
+            Err(ConnectError::Cancelled { left_active: false })
+        );
+        assert!(start.elapsed() < Duration::from_millis(300));
+    }
+
+    #[test]
+    fn wait_until_stops_on_cancel() {
+        let start = Instant::now();
+        let cancel = || start.elapsed() >= Duration::from_millis(30);
+        assert!(!wait_until(
+            Duration::from_secs(5),
+            Duration::from_millis(5),
+            || false,
+            &cancel
+        ));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn ok_with_cancel_flag_is_cancelled() {
+        assert_eq!(settle(Ok(()), false), Ok(()));
+        assert_eq!(
+            settle(Ok(()), true),
+            Err(ConnectError::Cancelled { left_active: false })
+        );
+        assert_eq!(
+            settle(Err(ConnectError::Timeout), true),
+            Err(ConnectError::Timeout)
+        );
+    }
+
+    #[test]
+    fn finish_activation_keeps_cancelled_type_when_deactivate_fails() {
+        let cancelled = Err(ConnectError::Cancelled { left_active: false });
+        assert_eq!(
+            finish_activation(cancelled.clone(), || true),
+            Err(ConnectError::Cancelled { left_active: true })
+        );
+        assert_eq!(
+            finish_activation(cancelled, || false),
+            Err(ConnectError::Cancelled { left_active: false })
+        );
+    }
+
+    #[test]
+    fn cancelled_message_hints_at_disconnect_only_when_left_active() {
+        assert_eq!(
+            ConnectError::Cancelled { left_active: false }.to_string(),
+            "connect cancelled - not connected to the VPN"
+        );
+        assert_eq!(
+            ConnectError::Cancelled { left_active: true }.to_string(),
+            "connect cancelled - not connected to the VPN - run mako disconnect"
+        );
     }
 }
