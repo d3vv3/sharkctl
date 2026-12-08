@@ -1,4 +1,10 @@
-# sharkctl
+<p align="center">
+  <img src="docs/logo.svg" alt="sharkctl logo" width="160">
+</p>
+
+<h1 align="center">sharkctl</h1>
+
+<p align="center">A command-line client for Surfshark VPN on Linux.</p>
 
 sharkctl is a command-line client for Surfshark VPN. It logs in to your account, picks a server, and hands the connection to NetworkManager. It supports WireGuard and OpenVPN (UDP and TCP).
 
@@ -133,3 +139,7 @@ sharkctl asks NetworkManager to add and activate connections. If your user is in
 - No kill switch.
 - No multi-hop.
 - Old WireGuard keys are not removed from your Surfshark account.
+
+## License
+
+MIT, see [LICENSE](LICENSE). sharkctl is not affiliated with Surfshark.
