@@ -35,7 +35,7 @@ pub struct Cluster {
     pub tags: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpInfo {
     pub ip: String,
     pub isp: Option<String>,

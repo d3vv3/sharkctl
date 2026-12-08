@@ -9,9 +9,12 @@ use crate::{
     store::{Config, Paths, Session},
 };
 
+mod connect;
+mod disconnect;
 mod locations;
 mod login;
 mod logout;
+mod status;
 mod whoami;
 
 pub use login::{code_login_flow, login_flow};
@@ -198,6 +201,13 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             };
             locations::run(&filter, sort.unwrap_or(Sort::Name), json)
         }
+        Command::Connect {
+            target,
+            protocol,
+            cleanweb,
+        } => with_ctx(|c| connect::run(c, target, protocol, cleanweb)),
+        Command::Disconnect => with_ctx(disconnect::run),
+        Command::Status { json } => with_ctx(|c| status::run(c, json)),
         _ => bail!("not implemented"),
     }
 }

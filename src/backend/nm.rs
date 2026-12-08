@@ -22,6 +22,8 @@ pub type Settings = HashMap<String, HashMap<String, OwnedVariant>>;
 const NAME_PREFIX: &str = "mako-";
 const WG_INTERFACE: &str = "mako-wg";
 pub const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(30);
+const DEACTIVATION_WAIT: Duration = Duration::from_secs(5);
+const DEACTIVATION_POLL: Duration = Duration::from_millis(100);
 
 const STATE_ACTIVATED: u32 = 2;
 const STATE_DEACTIVATED: u32 = 4;
@@ -267,12 +269,48 @@ async fn deactivate(conn: &Connection, path: &OwnedObjectPath) -> zbus::Result<(
     nm_proxy(conn).await?.deactivate_connection(path).await
 }
 
+/// Tries every mako connection, so one failure does not leave the others up.
 async fn deactivate_all_mako(conn: &Connection) -> zbus::Result<usize> {
     let found = mako_active(conn).await?;
+    let mut results = Vec::new();
     for (path, _) in &found {
-        deactivate(conn, path).await?;
+        results.push(deactivate(conn, path).await);
     }
+    first_real_error(results)?;
     Ok(found.len())
+}
+
+/// A connection that is already gone needs no deactivation.
+fn already_gone(e: &zbus::Error) -> bool {
+    match e {
+        zbus::Error::FDO(e) => matches!(**e, zbus::fdo::Error::UnknownObject(_)),
+        zbus::Error::MethodError(name, ..) => {
+            name.as_str() == "org.freedesktop.DBus.Error.UnknownObject"
+        }
+        _ => false,
+    }
+}
+
+/// Fails with the first error that is not `already_gone`.
+fn first_real_error(results: Vec<zbus::Result<()>>) -> zbus::Result<()> {
+    results
+        .into_iter()
+        .find_map(|r| r.err().filter(|e| !already_gone(e)))
+        .map_or(Ok(()), Err)
+}
+
+/// Calls `done` every `interval` until it returns true; false if `timeout` ran out first.
+fn wait_until(timeout: Duration, interval: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(interval);
+    }
 }
 
 async fn add_and_activate(conn: &Connection, settings: Settings) -> zbus::Result<OwnedObjectPath> {
@@ -369,8 +407,15 @@ impl NmBackend {
 impl Backend for NmBackend {
     fn connect(&self, p: &Profile) -> anyhow::Result<()> {
         let settings = nm_settings(p)?;
-        block_on(deactivate_all_mako(&self.conn))
+        let stopped = block_on(deactivate_all_mako(&self.conn))
             .context("cannot deactivate the current mako connection")?;
+        if stopped > 0 {
+            // the old connection still holds the shared `mako-wg` interface until it is gone;
+            // on timeout carry on and let NetworkManager report any real conflict
+            wait_until(DEACTIVATION_WAIT, DEACTIVATION_POLL, || {
+                block_on(mako_active(&self.conn)).map_or(true, |left| left.is_empty())
+            });
+        }
         let active = block_on(add_and_activate(&self.conn, settings))
             .context("networkmanager refused the connection")?;
         let result = self
@@ -401,6 +446,7 @@ mod tests {
     use super::*;
     use crate::backend::{OvpnProfile, WgProfile};
     use std::sync::mpsc;
+    use zbus::fdo;
 
     fn wg() -> WgProfile {
         WgProfile {
@@ -710,5 +756,61 @@ mod tests {
             Err(ConnectError::Timeout)
         );
         assert_eq!(calls.get(), 2);
+    }
+
+    fn unknown_object() -> zbus::Error {
+        zbus::Error::FDO(Box::new(fdo::Error::UnknownObject("/gone".into())))
+    }
+
+    #[test]
+    fn already_gone_matches_unknown_object_only() {
+        assert!(already_gone(&unknown_object()));
+        assert!(!already_gone(&zbus::Error::FDO(Box::new(
+            fdo::Error::AccessDenied("no".into())
+        ))));
+        assert!(!already_gone(&zbus::Error::Failure("x".into())));
+    }
+
+    #[test]
+    fn first_real_error_ignores_gone_connections() {
+        assert!(first_real_error(vec![]).is_ok());
+        assert!(first_real_error(vec![Ok(()), Err(unknown_object())]).is_ok());
+        let err = first_real_error(vec![
+            Err(unknown_object()),
+            Err(zbus::Error::Failure("first".into())),
+            Err(zbus::Error::Failure("second".into())),
+        ])
+        .unwrap_err();
+        assert!(err.to_string().contains("first"), "{err}");
+    }
+
+    #[test]
+    fn wait_until_returns_as_soon_as_done() {
+        let mut calls = 0;
+        let ok = wait_until(Duration::from_secs(5), Duration::from_millis(1), || {
+            calls += 1;
+            calls == 3
+        });
+        assert!(ok);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn wait_until_times_out() {
+        let start = Instant::now();
+        assert!(!wait_until(
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+            || false
+        ));
+        assert!(start.elapsed() >= Duration::from_millis(30));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn wait_until_checks_once_even_with_zero_timeout() {
+        assert!(wait_until(Duration::ZERO, Duration::from_millis(1), || {
+            true
+        }));
     }
 }

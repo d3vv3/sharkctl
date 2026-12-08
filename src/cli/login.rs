@@ -6,7 +6,11 @@ use std::{
 use anyhow::{Context, bail};
 
 use super::Ctx;
-use crate::api::auth::{LoginCode, LoginOutcome, expiry_deadline, poll_until};
+use crate::{
+    api::auth::{LoginCode, LoginOutcome, expiry_deadline, poll_until},
+    backend::{Backend, nm::NmBackend},
+    servers::{Cluster, load_clusters},
+};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
@@ -18,6 +22,7 @@ pub fn run(ctx: &mut Ctx, code: bool) -> anyhow::Result<()> {
                 c.code
             );
         })?;
+        remember_home_country(ctx);
         println!("logged in");
         return Ok(());
     }
@@ -27,6 +32,7 @@ pub fn run(ctx: &mut Ctx, code: bool) -> anyhow::Result<()> {
     }
     let password = rpassword::prompt_password("Password: ").context("cannot read password")?;
     login_flow(ctx, &email, &password, || prompt_line("2FA code: "))?;
+    remember_home_country(ctx);
     println!("logged in as {email}");
     Ok(())
 }
@@ -82,6 +88,35 @@ fn store_service_credentials(ctx: &mut Ctx) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Country code for a country name as `ip_info` reports it.
+pub fn country_code_for(clusters: &[Cluster], name: &str) -> Option<String> {
+    let name = name.trim();
+    clusters
+        .iter()
+        .find(|c| c.country.eq_ignore_ascii_case(name) && !c.country_code.is_empty())
+        .map(|c| c.country_code.clone())
+}
+
+/// Remembers the country we are in as the home country. Only meaningful while no mako
+/// connection is up, since the VPN would report its own exit country. Best effort: any
+/// failure is skipped so it can never fail a login.
+fn remember_home_country(ctx: &mut Ctx) {
+    if ctx.config.home_country.is_none() {
+        let _ = try_remember_home_country(ctx);
+    }
+}
+
+fn try_remember_home_country(ctx: &mut Ctx) -> anyhow::Result<()> {
+    if NmBackend::new()?.active()?.is_some() {
+        return Ok(());
+    }
+    let country = ctx.api.ip_info()?.country.context("no country reported")?;
+    let clusters = load_clusters(&mut ctx.api, &ctx.paths, false)?;
+    let code = country_code_for(&clusters, &country).context("unknown country")?;
+    ctx.config.home_country = Some(code);
+    ctx.config.save(&ctx.paths)
+}
+
 fn prompt_line(prompt: &str) -> anyhow::Result<String> {
     print!("{prompt}");
     io::stdout().flush()?;
@@ -90,4 +125,35 @@ fn prompt_line(prompt: &str) -> anyhow::Result<String> {
         .read_line(&mut line)
         .context("cannot read input")?;
     Ok(line.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cluster(country: &str, code: &str) -> Cluster {
+        Cluster {
+            country: country.into(),
+            country_code: code.into(),
+            ..Cluster::default()
+        }
+    }
+
+    #[test]
+    fn country_code_matches_name_ignoring_case() {
+        let cs = [cluster("Germany", "DE"), cluster("United Kingdom", "GB")];
+        assert_eq!(country_code_for(&cs, "germany").as_deref(), Some("DE"));
+        assert_eq!(
+            country_code_for(&cs, " United KINGDOM ").as_deref(),
+            Some("GB")
+        );
+    }
+
+    #[test]
+    fn country_code_is_none_for_unknown_or_codeless() {
+        let cs = [cluster("Germany", "DE"), cluster("Nowhere", "")];
+        assert_eq!(country_code_for(&cs, "France"), None);
+        assert_eq!(country_code_for(&cs, "Nowhere"), None);
+        assert_eq!(country_code_for(&cs, ""), None);
+    }
 }

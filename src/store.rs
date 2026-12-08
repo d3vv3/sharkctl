@@ -203,6 +203,8 @@ pub struct Session {
     pub service_credentials: Option<ServiceCredentials>,
     pub last_target: Option<String>,
     pub connected_at: Option<u64>,
+    /// Name of the connection `connected_at` belongs to.
+    pub connected_name: Option<String>,
 }
 
 impl Session {
@@ -354,6 +356,7 @@ mod tests {
             }),
             last_target: Some("de-fra".into()),
             connected_at: Some(42),
+            connected_name: Some("mako-de-fra-wg".into()),
         };
         s.save(&p).unwrap();
         assert_eq!(Session::load(&p).unwrap(), s);
