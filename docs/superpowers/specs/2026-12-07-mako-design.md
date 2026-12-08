@@ -141,7 +141,7 @@ OpenVPN
 - Username/password = service credentials.
 
 IP check
-- `GET /v1/server/user` -> `{ip, isp, country, city, secured}`.
+- `GET /v1/server/user` -> `{ip, isp, country, countryCode, city, secured}`.
 
 ## Design
 
@@ -182,7 +182,8 @@ VPN is active (the IP check would otherwise report the VPN's country).
 - `~/.config/mako/config.toml` - settings.
 - `~/.local/state/mako/session.json` (0600, dir 0700) - token,
   renewToken, WireGuard private key, service credentials, key expiry,
-  last target. Never the account password.
+  last target, connected_at (UNIX seconds) and connected_name (the
+  connection connected_at belongs to). Never the account password.
 - `~/.cache/mako/servers.json` - cluster list + fetch time; refresh if
   older than 1h, on `--force`, or when a target is not found.
 - `~/.cert/mako/ca.crt`, `ta.key` - extracted from the zip. They live
@@ -194,9 +195,9 @@ VPN is active (the IP check would otherwise report the VPN's country).
   from template). These are for use outside mako; `connect` does not
   need them.
 
-### NetworkManager backend (zbus, blocking API)
+### NetworkManager backend (zbus async API, driven with `block_on`)
 
-- `trait Backend { connect(&Profile), disconnect(), status() }`;
+- `trait Backend { connect(&Profile), disconnect(), active() }`;
   one implementation `NmBackend`.
 - Connections named `mako-<short>-<proto>`; WireGuard interface name is
   always `mako-wg` (only one mako connection at a time).
@@ -244,7 +245,7 @@ src/backend/nm.rs     zbus NetworkManager implementation
 
 Crates: clap (+ clap_complete), reqwest (default-features = false;
 blocking, json, rustls-tls), serde, serde_json, toml, x25519-dalek
-(static_secrets), getrandom, base64, zbus (blocking), zip, directories,
+(static_secrets), getrandom, base64, zbus (async, via block_on), zip, directories,
 rpassword, anyhow, comfy-table. Dev: mockito, tempfile.
 
 ### UX

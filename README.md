@@ -5,7 +5,7 @@ mako is a command-line client for Surfshark VPN. It logs in to your account, pic
 ## Requirements
 
 - Linux with NetworkManager.
-- NetworkManager-openvpn 1.10 or later (needed for `data-ciphers`).
+- A recent NetworkManager-openvpn (tested with the Fedora 45 package, 1.12.5).
 - WireGuard support in the kernel or in NetworkManager.
 - A Surfshark account.
 
@@ -41,6 +41,8 @@ mako config get mtu                # read a setting
 mako config set mtu 1280           # change a setting
 mako completions zsh               # shell completions (bash, zsh, fish)
 ```
+
+`key rotate` does not touch configs written by `mako fetch`; run `mako fetch` again to give them the new key.
 
 Settings: `default-protocol`, `cleanweb`, `home-country`, `api-base-url`, `mtu`.
 
@@ -91,6 +93,7 @@ mako asks NetworkManager to add and activate connections. If your user is in the
 - No IKEv2.
 - No kill switch.
 - No multi-hop.
+- Old WireGuard keys are not removed from your Surfshark account.
 
 ## Next iteration
 
