@@ -358,12 +358,22 @@ fn locations_table_and_sort() {
     let loads: Vec<u32> = text
         .lines()
         .filter_map(|l| {
-            let cell = l.split('|').nth(5)?.trim();
-            cell.strip_suffix('%')?.parse().ok()
+            let cell = l.split("  ").filter(|c| !c.trim().is_empty()).nth(4)?;
+            cell.trim().strip_suffix('%')?.parse().ok()
         })
         .collect();
     assert!(loads.len() > 1, "{text}");
     assert!(loads.is_sorted(), "{loads:?}");
+}
+
+#[test]
+fn piped_output_has_no_escape_codes() {
+    let out = locations(&["--country", "de"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("Protocols"), "{text}");
+    assert!(!text.contains('\x1b'), "{text:?}");
+    assert!(!text.contains('|'), "{text}");
 }
 
 #[test]
