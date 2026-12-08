@@ -8,8 +8,6 @@
 
 sharkctl logs in to your Surfshark account, picks a server and hands the connection to NetworkManager. No official app needed. It does WireGuard and OpenVPN, over UDP or TCP.
 
-It used to be called mako. If you used mako before, sharkctl picks up your old setup on its own. See "Upgrading from mako" below.
-
 ## Install
 
 sharkctl only runs on Linux for now. There's no macOS or Windows build.
@@ -149,16 +147,6 @@ secret-tool clear application sharkctl state-dir <path>
 ```
 
 Then log in again.
-
-## Upgrading from mako
-
-The first time you run sharkctl, it moves your old mako folders to the new names and prints a line for each one. It never overwrites anything. If a sharkctl folder already exists, the old one stays where it is. If a move fails, you get a warning telling you to move it by hand.
-
-Your secrets move into the keyring the first time you run a command that needs them, like whoami. Until then, status skips the IP check and tells you to run whoami.
-
-VPN connections started by mako still show up in status, and disconnect still stops them.
-
-`MAKO_HOME` isn't read anymore. Use `SHARKCTL_HOME`.
 
 ## Permissions
 
