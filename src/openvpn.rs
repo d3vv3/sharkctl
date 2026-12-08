@@ -82,6 +82,13 @@ pub fn ensure_files(paths: &Paths, zip_url: &str) -> Result<(PathBuf, PathBuf)> 
     if ca.is_file() && ta.is_file() {
         return Ok((ca, ta));
     }
+    download_files(paths, zip_url)
+}
+
+/// Downloads the zip and (over)writes the CA and tls-auth key in `paths.cert`.
+pub fn download_files(paths: &Paths, zip_url: &str) -> Result<(PathBuf, PathBuf)> {
+    let ca = paths.cert.join("ca.crt");
+    let ta = paths.cert.join("ta.key");
     let (ca_text, ta_text) = extract_blocks(&first_ovpn(download(zip_url)?)?)?;
     fs::create_dir_all(&paths.cert)
         .with_context(|| format!("cannot create {}", paths.cert.display()))?;

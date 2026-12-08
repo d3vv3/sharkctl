@@ -11,6 +11,7 @@ use crate::{
 
 mod connect;
 mod disconnect;
+mod fetch;
 mod locations;
 mod login;
 mod logout;
@@ -206,6 +207,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             protocol,
             cleanweb,
         } => with_ctx(|c| connect::run(c, target, protocol, cleanweb)),
+        Command::Fetch { protocol, force } => with_ctx(|c| fetch::run(c, protocol, force)),
         Command::Disconnect => with_ctx(disconnect::run),
         Command::Status { json } => with_ctx(|c| status::run(c, json)),
         _ => bail!("not implemented"),
