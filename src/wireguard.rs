@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::{
-    api::{Api, account::KeyStatus, servers::Cluster, update_session},
+    api::{Api, ApiError, account::KeyStatus, servers::Cluster, update_session},
     backend::WgProfile,
     servers::short_name,
     store::{Config, Session, WgKey},
@@ -56,7 +56,14 @@ fn ensure_key_inner(api: &mut Api, s: &mut Session, now: SystemTime) -> anyhow::
         key.expires_at = expires_at;
         return Ok(store(s, key));
     }
-    api.register_key(&key.public_key)?;
+    match api.register_key(&key.public_key) {
+        Ok(()) => {}
+        // a stale or revoked key: rotate instead of failing on it every time
+        Err(ApiError::Http { status, .. }) if (400..500).contains(&status) && status != 401 => {
+            return register_new_key(api, s);
+        }
+        Err(e) => return Err(e.into()),
+    }
     match api.validate_key(&key.public_key)? {
         KeyStatus::Valid { expires_at } => {
             key.expires_at = expires_at;

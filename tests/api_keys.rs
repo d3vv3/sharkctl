@@ -259,13 +259,62 @@ fn ensure_key_rotates_when_still_invalid() {
 }
 
 #[test]
+fn ensure_key_rotates_when_reregister_is_rejected() {
+    let mut server = Server::new();
+    let old = generate_key();
+    let old_reg = server
+        .mock("POST", REGISTER)
+        .match_body(Matcher::Json(json!({"pubKey": old.public_key})))
+        .with_status(400)
+        .expect(1)
+        .create();
+    let (reg, seen) = register_mock(&mut server, 200);
+    let invalid = server
+        .mock("POST", VALIDATE)
+        .with_status(400)
+        .expect(1)
+        .create();
+    let fresh = server
+        .mock("POST", VALIDATE)
+        .with_status(200)
+        .with_body(valid("2027-01-08T12:00:00Z"))
+        .expect(1)
+        .create();
+    let mut s = session_with(Some(old.clone()));
+    let key = ensure_key(&mut api(&server), &mut s, now()).unwrap();
+    assert_ne!(key.public_key, old.public_key);
+    assert_eq!(s.wg_key, Some(key.clone()));
+    assert_eq!(*seen.lock().unwrap(), [old.public_key, key.public_key]);
+    old_reg.assert();
+    invalid.assert();
+    fresh.assert();
+    reg.expect(1).assert();
+}
+
+#[test]
+fn ensure_key_propagates_reregister_server_error() {
+    let mut server = Server::new();
+    server.mock("POST", VALIDATE).with_status(400).create();
+    server.mock("POST", REGISTER).with_status(500).create();
+    let old = generate_key();
+    let mut s = session_with(Some(old.clone()));
+    let err = ensure_key(&mut api(&server), &mut s, now()).unwrap_err();
+    assert!(err.to_string().contains("500"), "{err}");
+    assert_eq!(s.wg_key, Some(old));
+}
+
+#[test]
 fn ensure_key_fails_when_new_key_is_rejected() {
     let mut server = Server::new();
-    let (_reg, _seen) = register_mock(&mut server, 200);
+    let (_reg, seen) = register_mock(&mut server, 200);
     server.mock("POST", VALIDATE).with_status(400).create();
     let old = generate_key();
     let mut s = session_with(Some(old.clone()));
     let err = ensure_key(&mut api(&server), &mut s, now()).unwrap_err();
     assert_eq!(err.to_string(), "surfshark rejected the wireguard key");
-    assert_eq!(s.wg_key, Some(old));
+    assert_eq!(s.wg_key, Some(old.clone()));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0], old.public_key);
+    assert_ne!(seen[1], old.public_key);
 }

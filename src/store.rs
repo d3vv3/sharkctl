@@ -1,4 +1,5 @@
 use std::{
+    fmt,
     fs::{self, DirBuilder, OpenOptions},
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
@@ -65,6 +66,8 @@ impl Paths {
         self.data.join("configs")
     }
 }
+
+const REDACTED: &str = "<redacted>";
 
 const CONFIG_KEYS: &str = "default-protocol, cleanweb, home-country, api-base-url, mtu";
 
@@ -144,24 +147,52 @@ impl Config {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
     pub token: String,
     #[serde(rename = "renewToken")]
     pub renew_token: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Tokens")
+            .field("token", &REDACTED)
+            .field("renew_token", &REDACTED)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceCredentials {
     pub username: String,
     pub password: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for ServiceCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServiceCredentials")
+            .field("username", &self.username)
+            .field("password", &REDACTED)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WgKey {
     pub private_key: String,
     pub public_key: String,
     pub expires_at: Option<String>,
+}
+
+impl fmt::Debug for WgKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WgKey")
+            .field("private_key", &REDACTED)
+            .field("public_key", &self.public_key)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +367,35 @@ mod tests {
         assert!(!p.state.join("session.json.tmp").exists());
         let json = std::fs::read_to_string(p.session_file()).unwrap();
         assert!(json.contains("\"renewToken\""), "{json}");
+    }
+
+    #[test]
+    fn debug_output_redacts_secrets() {
+        let s = Session {
+            tokens: Some(Tokens {
+                token: "tok-secret".into(),
+                renew_token: "renew-secret".into(),
+            }),
+            wg_key: Some(WgKey {
+                private_key: "priv-secret".into(),
+                public_key: "pub-ok".into(),
+                expires_at: None,
+            }),
+            service_credentials: Some(ServiceCredentials {
+                username: "user-ok".into(),
+                password: "pw-secret".into(),
+            }),
+            ..Session::default()
+        };
+        let text = format!("{s:?}");
+        for secret in ["tok-secret", "renew-secret", "priv-secret", "pw-secret"] {
+            assert!(!text.contains(secret), "{secret} leaked: {text}");
+        }
+        assert!(
+            text.contains("pub-ok") && text.contains("user-ok"),
+            "{text}"
+        );
+        assert!(text.contains("<redacted>"), "{text}");
     }
 
     #[test]
