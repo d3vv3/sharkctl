@@ -2,7 +2,7 @@ pub mod account;
 pub mod auth;
 pub mod servers;
 
-use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::Path, time::Duration};
+use std::time::Duration;
 
 use reqwest::{
     Method,
@@ -31,7 +31,7 @@ pub enum ApiError {
     SessionExpired,
     #[error("server returned HTTP {status}: {}", one_line(body))]
     Http { status: u16, body: String },
-    #[error("network error: {0}")]
+    #[error("network error")]
     Network(#[from] reqwest::Error),
     #[error("unexpected response: {0}")]
     Decode(String),
@@ -181,7 +181,8 @@ impl Api {
         let resp = req.send()?;
         let status = resp.status().as_u16();
         let text = resp.text()?;
-        dump(&method, path, status, &text);
+        #[cfg(debug_assertions)]
+        dump::record(&method, path, status, &text);
         Ok((status, text))
     }
 }
@@ -190,19 +191,27 @@ fn to_json(body: &impl Serialize) -> Result<serde_json::Value, ApiError> {
     serde_json::to_value(body).map_err(|e| ApiError::Decode(e.to_string()))
 }
 
-/// Best-effort fixture recording; bodies hold tokens, hence 0600.
-fn dump(method: &Method, path: &str, status: u16, body: &str) {
-    let Some(dir) = std::env::var_os("MAKO_DUMP_DIR") else {
-        return;
-    };
-    let name = format!("{method}_{}_{status}.json", path.replace('/', "_"));
-    let _ = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(Path::new(&dir).join(name))
-        .and_then(|mut f| f.write_all(body.as_bytes()));
+/// Debug builds only: bodies hold tokens, so release builds never write them out.
+#[cfg(debug_assertions)]
+mod dump {
+    use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+
+    use reqwest::Method;
+
+    /// Best-effort fixture recording into `$MAKO_DUMP_DIR`, files 0600.
+    pub fn record(method: &Method, path: &str, status: u16, body: &str) {
+        let Some(dir) = std::env::var_os("MAKO_DUMP_DIR") else {
+            return;
+        };
+        let name = format!("{method}_{}_{status}.json", path.replace('/', "_"));
+        let _ = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(Path::new(&dir).join(name))
+            .and_then(|mut f| f.write_all(body.as_bytes()));
+    }
 }
 
 /// Copies tokens back so renewed or cleared tokens persist.

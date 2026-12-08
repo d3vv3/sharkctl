@@ -1,5 +1,9 @@
+//! Debug builds only: the dump hook is compiled out of release builds.
+//!
 //! Own test binary with a single test: it sets a process-wide env var, which
 //! must not overlap with other threads reading the environment.
+#![cfg(debug_assertions)]
+
 use std::os::unix::fs::PermissionsExt;
 
 use mako::api::Api;

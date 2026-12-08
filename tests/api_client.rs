@@ -180,3 +180,20 @@ fn http_error_display_is_one_short_line() {
     };
     assert_eq!(short.to_string(), "server returned HTTP 500: oops");
 }
+
+#[test]
+fn network_error_text_appears_once_in_the_chain() {
+    // nothing listens on port 1
+    let mut api = Api::new("http://127.0.0.1:1", None).unwrap();
+
+    let err = api.get::<Value>(ME, false).unwrap_err();
+
+    assert!(matches!(err, ApiError::Network(_)));
+    assert_eq!(err.to_string(), "network error");
+    let chain: Vec<String> = anyhow::Error::from(err)
+        .chain()
+        .map(|c| c.to_string())
+        .collect();
+    let text = chain.join(": ");
+    assert_eq!(text.matches("error sending request").count(), 1, "{text}");
+}

@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use serde_json::{Value, json};
 
 use super::Ctx;
@@ -7,6 +5,7 @@ use crate::{
     backend::{ActiveInfo, Backend, nm::NmBackend},
     protocol::Protocol,
     servers::IpInfo,
+    time::now_secs,
 };
 
 pub fn run(ctx: &mut Ctx, as_json: bool) -> anyhow::Result<()> {
@@ -14,7 +13,10 @@ pub fn run(ctx: &mut Ctx, as_json: bool) -> anyhow::Result<()> {
     let ip = match ctx.api.ip_info() {
         Ok(ip) => Some(ip),
         Err(e) => {
-            eprintln!("warning: cannot look up the public IP: {e}");
+            eprintln!(
+                "warning: cannot look up the public IP: {:#}",
+                anyhow::Error::from(e)
+            );
             None
         }
     };
@@ -35,12 +37,6 @@ pub fn run(ctx: &mut Ctx, as_json: bool) -> anyhow::Result<()> {
         );
     }
     Ok(())
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// Protocol from the `-wg`, `-udp` or `-tcp` suffix of a mako connection name.

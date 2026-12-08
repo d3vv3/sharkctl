@@ -171,10 +171,18 @@ impl Ctx {
 }
 
 /// Runs `f`, then saves the session even when `f` failed (tokens may have been renewed).
+/// An unchanged session is not written, so a read-only command cannot overwrite what a
+/// concurrent command saved meanwhile.
 fn with_ctx(f: impl FnOnce(&mut Ctx) -> anyhow::Result<()>) -> anyhow::Result<()> {
     let mut ctx = Ctx::load()?;
+    let loaded = ctx.session.clone();
     let result = f(&mut ctx);
-    let saved = ctx.save();
+    update_session(&ctx.api, &mut ctx.session);
+    let saved = if ctx.session == loaded {
+        Ok(())
+    } else {
+        ctx.session.save(&ctx.paths)
+    };
     result.and(saved)
 }
 

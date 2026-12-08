@@ -1,7 +1,7 @@
 use super::Ctx;
 use crate::{
     backend::{Backend, nm::NmBackend},
-    store::Session,
+    store::{Paths, Session},
     wireguard::register_new_key,
 };
 
@@ -26,10 +26,19 @@ pub fn rotate(ctx: &mut Ctx) -> anyhow::Result<()> {
     // the session only changes once the new key is registered and validated
     let key = register_new_key(&mut ctx.api, &mut ctx.session)?;
     println!("new public key: {}", key.public_key);
+    if has_fetched_wireguard_configs(&ctx.paths) {
+        println!("wireguard configs from mako fetch use the old key - run mako fetch again");
+    }
     if wireguard_active() {
         println!("reconnect to use the new key");
     }
     Ok(())
+}
+
+fn has_fetched_wireguard_configs(paths: &Paths) -> bool {
+    std::fs::read_dir(paths.configs_dir().join("wireguard")).is_ok_and(|mut entries| {
+        entries.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "conf")))
+    })
 }
 
 /// NetworkManager problems are not worth reporting after a successful rotation.

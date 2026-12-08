@@ -105,6 +105,25 @@ fn completions_zsh_outputs_script() {
     }
 }
 
+#[test]
+fn empty_mako_home_is_treated_as_unset() {
+    let cwd = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_mako"))
+        .args(["config", "set", "mtu", "1280"])
+        .env("MAKO_HOME", "")
+        .env("HOME", home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .current_dir(cwd.path())
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
+    assert!(home.path().join(".config/mako/config.toml").exists());
+}
+
 const SESSION_KEY: &str = "pub=";
 
 fn session_json(home: &std::path::Path) -> serde_json::Value {
@@ -146,6 +165,40 @@ fn key_show_without_key_explains() {
 }
 
 #[test]
+fn read_only_command_leaves_session_file_untouched() {
+    use std::os::unix::fs::MetadataExt;
+    let server = key_server();
+    let home = fetch_home(&server);
+    login(home.path());
+    let file = home.path().join("state/session.json");
+    let before = (
+        std::fs::read(&file).unwrap(),
+        std::fs::metadata(&file).unwrap(),
+    );
+
+    let out = mako(home.path(), &["key", "show"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let after = (
+        std::fs::read(&file).unwrap(),
+        std::fs::metadata(&file).unwrap(),
+    );
+    assert_eq!(before.0, after.0);
+    assert_eq!(before.1.ino(), after.1.ino());
+    assert_eq!(before.1.mtime_nsec(), after.1.mtime_nsec());
+}
+
+#[test]
+fn read_only_command_without_login_creates_no_session_file() {
+    let home = tempfile::tempdir().unwrap();
+
+    let out = mako(home.path(), &["key", "show"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!home.path().join("state/session.json").exists());
+}
+
+#[test]
 fn key_rotate_replaces_the_key() {
     let mut server = key_server();
     let register = server
@@ -173,6 +226,36 @@ fn key_rotate_replaces_the_key() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains(new_public), "{text}");
     assert!(!text.contains(key["private_key"].as_str().unwrap()));
+}
+
+#[test]
+fn key_rotate_warns_when_fetched_wireguard_configs_exist() {
+    let mut server = key_server();
+    server
+        .mock("POST", "/v1/account/users/public-keys")
+        .with_status(200)
+        .with_body("{}")
+        .expect(2)
+        .create();
+    server
+        .mock("POST", "/v1/account/users/public-keys/validate")
+        .with_status(200)
+        .with_body(r#"{"expiresAt":"2099-01-01T00:00:00Z"}"#)
+        .create();
+    let home = fetch_home(&server);
+    login(home.path());
+    let hint = "wireguard configs from mako fetch use the old key - run mako fetch again";
+
+    let out = mako(home.path(), &["key", "rotate"]);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(hint));
+
+    let wg = home.path().join("data/configs/wireguard");
+    std::fs::create_dir_all(&wg).unwrap();
+    std::fs::write(wg.join("de-fra.conf"), "x").unwrap();
+    let out = mako(home.path(), &["key", "rotate"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains(hint));
 }
 
 #[test]
@@ -410,7 +493,7 @@ fn fetch_all_without_login_skips_wireguard() {
     let out = fetch(home.path(), &[]);
 
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stderr(&out).contains("skipped wireguard configs - not logged in (run mako login)"));
+    assert!(stderr(&out).contains("skipped wireguard configs - not logged in - run mako login"));
     assert_eq!(
         count(&home.path().join("data/configs/openvpn"), "ovpn") % 2,
         0
@@ -608,4 +691,23 @@ fn fetch_wireguard_ignores_clusters_without_a_hostname() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     assert_eq!(names, ["de-fra.conf"]);
+}
+
+#[test]
+fn closed_pipe_exits_quietly() {
+    let home = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mako"))
+        .args(["completions", "zsh"])
+        .env("MAKO_HOME", home.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // close the read end before mako has written anything
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+
+    let err = stderr(&out);
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(!err.contains("Broken pipe"), "{err}");
 }

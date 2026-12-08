@@ -1,3 +1,14 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// UNIX seconds of `t`; 0 for a time before the epoch.
+pub fn epoch_secs(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+pub fn now_secs() -> u64 {
+    epoch_secs(SystemTime::now())
+}
+
 /// `YYYY-MM-DDTHH:MM:SS[.fff](Z|+HH:MM|-HH:MM)` to UNIX seconds; fractions are dropped.
 pub fn parse_rfc3339(s: &str) -> Option<i64> {
     if !s.is_ascii() || s.len() < 20 {

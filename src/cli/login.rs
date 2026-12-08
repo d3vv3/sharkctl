@@ -97,12 +97,14 @@ pub fn country_code_for(clusters: &[Cluster], name: &str) -> Option<String> {
         .map(|c| c.country_code.clone())
 }
 
-/// The reported country code, upper-cased; only without one is the country name looked up
+/// The reported country code, upper-cased, unless the connection is already secured; only without one is the country name looked up
 /// in the clusters, which are fetched on demand.
 fn home_country_code(
     info: &IpInfo,
     clusters: impl FnOnce() -> anyhow::Result<Vec<Cluster>>,
 ) -> anyhow::Result<String> {
+    // another VPN reports its exit country, not ours
+    anyhow::ensure!(info.secured != Some(true), "a VPN is already active");
     if let Some(code) = info.country_code.as_deref().map(str::trim)
         && !code.is_empty()
     {
@@ -171,6 +173,16 @@ mod tests {
             panic!("fetched clusters")
         });
         assert_eq!(got.unwrap(), "ES");
+    }
+
+    #[test]
+    fn home_country_is_not_taken_from_a_secured_connection() {
+        let secured = IpInfo {
+            secured: Some(true),
+            ..info(Some("de"), Some("Germany"))
+        };
+        let got = home_country_code(&secured, || panic!("fetched clusters"));
+        assert!(got.is_err());
     }
 
     #[test]

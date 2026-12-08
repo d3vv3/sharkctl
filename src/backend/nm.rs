@@ -499,17 +499,24 @@ impl Backend for NmBackend {
             });
         }
         let active = block_on(add_and_activate(&self.conn, settings))
-            .context("networkmanager refused the connection")?;
+            .context("NetworkManager refused the connection")?;
         let result = self
             .watch_state(&active)
             .map_err(|e| ConnectError::Failed {
                 reason: format!("{e:#}"),
             })
             .and_then(|rx| wait_activation(&rx, ACTIVATION_TIMEOUT));
+        let mut left_active = false;
         finish_activation(result, || {
-            let _ = block_on(deactivate(&self.conn, &active));
-        })?;
-        Ok(())
+            left_active = block_on(deactivate(&self.conn, &active)).is_err();
+        })
+        .map_err(|e| {
+            if left_active {
+                anyhow!("{e} - run mako disconnect")
+            } else {
+                e.into()
+            }
+        })
     }
 
     fn disconnect(&self) -> anyhow::Result<bool> {

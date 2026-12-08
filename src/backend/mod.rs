@@ -1,6 +1,8 @@
 pub mod nm;
 use std::{fmt, path::PathBuf};
 
+use crate::store::REDACTED;
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct WgProfile {
     pub name: String,
@@ -16,7 +18,7 @@ impl fmt::Debug for WgProfile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WgProfile")
             .field("name", &self.name)
-            .field("private_key", &"<redacted>")
+            .field("private_key", &REDACTED)
             .field("peer_public_key", &self.peer_public_key)
             .field("endpoint", &self.endpoint)
             .field("address", &self.address)
@@ -47,7 +49,7 @@ impl fmt::Debug for OvpnProfile {
             .field("remote", &self.remote)
             .field("tcp", &self.tcp)
             .field("username", &self.username)
-            .field("password", &"<redacted>")
+            .field("password", &REDACTED)
             .field("ca_path", &self.ca_path)
             .field("ta_path", &self.ta_path)
             .field("dns", &self.dns)

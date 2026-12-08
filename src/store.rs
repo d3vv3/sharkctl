@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::Protocol;
@@ -24,7 +24,7 @@ pub struct Paths {
 
 impl Paths {
     pub fn discover() -> Result<Paths> {
-        if let Some(root) = std::env::var_os("MAKO_HOME") {
+        if let Some(root) = std::env::var_os("MAKO_HOME").filter(|v| !v.is_empty()) {
             return Ok(Paths::under(Path::new(&root)));
         }
         let dirs = directories::ProjectDirs::from("", "", "mako")
@@ -65,16 +65,12 @@ impl Paths {
         self.cache.join("servers.json")
     }
 
-    pub fn openvpn_dir(&self) -> PathBuf {
-        self.data.join("openvpn")
-    }
-
     pub fn configs_dir(&self) -> PathBuf {
         self.data.join("configs")
     }
 }
 
-const REDACTED: &str = "<redacted>";
+pub(crate) const REDACTED: &str = "<redacted>";
 
 const CONFIG_KEYS: &str = "default-protocol, cleanweb, home-country, api-base-url, mtu";
 
@@ -107,7 +103,8 @@ impl Config {
         let Some(text) = read_optional(&file)? else {
             return Ok(Config::default());
         };
-        toml::from_str(&text).map_err(|e| corrupt(&file, e))
+        toml::from_str(&text)
+            .map_err(|e| anyhow!("cannot parse {}: {e} - fix or delete it", file.display()))
     }
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
@@ -142,7 +139,10 @@ impl Config {
             "home-country" => {
                 self.home_country = (!value.is_empty()).then(|| value.to_string());
             }
-            "api-base-url" => self.api_base_url = value.to_string(),
+            "api-base-url" => {
+                ensure!(is_https_or_local(value), "api-base-url must use https");
+                self.api_base_url = value.to_string();
+            }
             "mtu" => {
                 self.mtu = value.parse().map_err(|_| {
                     anyhow!("invalid value '{value}' for mtu - valid: a positive integer")
@@ -152,6 +152,20 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// Plain http is only accepted for a server on this machine (tests, local proxies).
+fn is_https_or_local(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.split(':').next().unwrap_or_default();
+    !authority.contains('@') && (host == "localhost" || host == "127.0.0.1")
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,21 +234,32 @@ impl Session {
         let Some(text) = read_optional(&file)? else {
             return Ok(Session::default());
         };
-        serde_json::from_str::<Session>(&text).map_err(|e| corrupt(&file, e))
+        // serde's message can quote the offending value, which may be a token
+        serde_json::from_str::<Session>(&text).map_err(|e| {
+            anyhow!(
+                "{} is corrupt (line {}, column {}) - fix or delete it",
+                file.display(),
+                e.line(),
+                e.column()
+            )
+        })
     }
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&paths.state)
-            .with_context(|| format!("cannot create {}", paths.state.display()))?;
-        // DirBuilder's mode only applies to directories it creates
-        fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("cannot set permissions on {}", paths.state.display()))?;
+        private_dir(&paths.state)?;
         let json = serde_json::to_vec_pretty(self).context("cannot serialize session")?;
         write_atomic(&paths.session_file(), &json, 0o600)
     }
+}
+
+/// Creates `dir` (and parents) and makes it 0700 even when it already existed.
+pub(crate) fn private_dir(dir: &Path) -> Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .and_then(|()| fs::set_permissions(dir, fs::Permissions::from_mode(0o700)))
+        .with_context(|| format!("cannot create {}", dir.display()))
 }
 
 fn read_optional(file: &Path) -> Result<Option<String>> {
@@ -243,10 +268,6 @@ fn read_optional(file: &Path) -> Result<Option<String>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(anyhow!("cannot read {}: {e}", file.display())),
     }
-}
-
-fn corrupt(file: &Path, e: impl std::fmt::Display) -> anyhow::Error {
-    anyhow!("cannot parse {}: {e} - fix or delete it", file.display())
 }
 
 /// Writes `<file>.tmp` (created with `mode`) and renames it over `file`.
@@ -429,6 +450,46 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_session_error_does_not_quote_contents() {
+        let (_d, p) = paths();
+        std::fs::create_dir_all(&p.state).unwrap();
+        std::fs::write(p.session_file(), "{\n  \"tokens\": \"sekrit-token\"\n}").unwrap();
+        let err = Session::load(&p).unwrap_err().to_string();
+        assert!(!err.contains("sekrit-token"), "{err}");
+        assert!(err.contains(" is corrupt (line 2, column "), "{err}");
+        assert!(err.contains("line 2"), "{err}");
+    }
+
+    #[test]
+    fn api_base_url_must_be_https_or_local() {
+        let mut c = Config::default();
+        for ok in [
+            "https://api.example.com",
+            "HTTPS://api.example.com/v1",
+            "http://localhost",
+            "http://localhost:8080/x",
+            "http://127.0.0.1:1234",
+        ] {
+            c.set("api-base-url", ok)
+                .unwrap_or_else(|e| panic!("{ok}: {e}"));
+            assert_eq!(c.api_base_url, ok);
+        }
+        for bad in [
+            "http://api.example.com",
+            "ftp://localhost",
+            "api.example.com",
+            "http://localhost@evil.example",
+            "http://localhost.evil.example",
+            "",
+        ] {
+            let before = c.api_base_url.clone();
+            let err = c.set("api-base-url", bad).unwrap_err().to_string();
+            assert_eq!(err, "api-base-url must use https", "{bad}");
+            assert_eq!(c.api_base_url, before);
+        }
+    }
+
+    #[test]
     fn corrupt_config_error_names_file() {
         let (_d, p) = paths();
         std::fs::create_dir_all(&p.config).unwrap();
@@ -453,7 +514,6 @@ mod tests {
             p.servers_cache(),
             std::path::Path::new("/x/cache/servers.json")
         );
-        assert_eq!(p.openvpn_dir(), std::path::Path::new("/x/data/openvpn"));
         assert_eq!(p.configs_dir(), std::path::Path::new("/x/data/configs"));
         assert_eq!(p.cert, std::path::Path::new("/x/cert"));
     }

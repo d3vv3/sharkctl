@@ -1,11 +1,14 @@
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use super::{Api, ApiError};
-use crate::{store::Tokens, time::parse_rfc3339};
+use crate::{
+    store::Tokens,
+    time::{now_secs, parse_rfc3339},
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LoginOutcome {
@@ -120,9 +123,7 @@ pub fn poll_until(
 /// (RFC 3339), else 5 minutes.
 pub fn expiry_deadline(code: &LoginCode) -> Instant {
     let left = code.expires_after.unwrap_or_else(|| {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+        let now = now_secs() as i64;
         code.expires_at
             .as_deref()
             .and_then(parse_rfc3339)

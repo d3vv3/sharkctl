@@ -1,7 +1,4 @@
-use std::{
-    fs,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::fs;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -11,6 +8,7 @@ use crate::{
     api::Api,
     protocol::Protocol,
     store::{Paths, write_atomic},
+    time::now_secs,
 };
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -119,12 +117,6 @@ struct CacheFile {
     clusters: Vec<Cluster>,
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 /// A missing or unreadable cache is treated as absent.
 fn read_cache(paths: &Paths) -> Option<CacheFile> {
     let text = fs::read_to_string(paths.servers_cache()).ok()?;
@@ -160,7 +152,10 @@ pub fn load_clusters(api: &mut Api, paths: &Paths, force: bool) -> Result<Vec<Cl
         }
         Err(e) => match cached {
             Some(c) => {
-                eprintln!("warning: cannot refresh server list ({e}) - using cached copy");
+                eprintln!(
+                    "warning: cannot refresh server list ({:#}) - using cached copy",
+                    anyhow::Error::from(e)
+                );
                 Ok(c.clusters)
             }
             None => Err(e.into()),

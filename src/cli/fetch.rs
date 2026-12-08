@@ -1,26 +1,21 @@
-use std::{
-    collections::HashSet,
-    fs::{self, DirBuilder},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
-    path::Path,
-    time::SystemTime,
-};
+use std::{collections::HashSet, fs, path::Path, time::SystemTime};
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 use super::{Ctx, FetchProtocol};
 use crate::{
+    api::ApiError,
     openvpn,
     protocol::Protocol,
     servers::{Cluster, is_safe_name, load_clusters, short_name, supports},
-    store::write_atomic,
+    store::{private_dir, write_atomic},
     wireguard::{ensure_key, profile, render_conf},
 };
 
 pub fn run(ctx: &mut Ctx, protocol: FetchProtocol, force: bool) -> Result<()> {
     let logged_in = ctx.session.tokens.is_some();
     if protocol == FetchProtocol::Wireguard && !logged_in {
-        bail!("not logged in - run mako login");
+        return Err(ApiError::NotLoggedIn.into());
     }
 
     let mut clusters = load_clusters(&mut ctx.api, &ctx.paths, force)?;
@@ -46,7 +41,7 @@ pub fn run(ctx: &mut Ctx, protocol: FetchProtocol, force: bool) -> Result<()> {
             let result = if logged_in {
                 write_wireguard(ctx, &clusters, &root)
             } else {
-                Err(anyhow!("not logged in (run mako login)"))
+                Err(ApiError::NotLoggedIn.into())
             };
             result.unwrap_or_else(|e| {
                 eprintln!("skipped wireguard configs - {e:#}");
@@ -95,15 +90,6 @@ fn write_openvpn(ctx: &Ctx, clusters: &[Cluster], root: &Path, force: bool) -> R
         })
         .collect();
     write_set(&root.join("openvpn"), "ovpn", 0o644, files)
-}
-
-fn private_dir(dir: &Path) -> Result<()> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .and_then(|()| fs::set_permissions(dir, fs::Permissions::from_mode(0o700)))
-        .with_context(|| format!("cannot create {}", dir.display()))
 }
 
 /// Writes `files` into `dir`, then removes the other `*.<ext>` files there. Returns the count.

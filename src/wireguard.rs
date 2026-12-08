@@ -1,6 +1,6 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::bail;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -9,7 +9,7 @@ use crate::{
     backend::WgProfile,
     servers::short_name,
     store::{Config, Session, WgKey},
-    time::parse_rfc3339,
+    time::{epoch_secs, parse_rfc3339},
 };
 
 const ADDRESS: &str = "10.14.0.2/16";
@@ -26,16 +26,6 @@ pub fn generate_key() -> WgKey {
         public_key: STANDARD.encode(PublicKey::from(&secret).as_bytes()),
         expires_at: None,
     }
-}
-
-pub fn public_from_private(private_b64: &str) -> anyhow::Result<String> {
-    let bytes = STANDARD
-        .decode(private_b64.trim())
-        .context("wireguard private key is not valid base64")?;
-    let bytes: [u8; 32] = bytes
-        .try_into()
-        .map_err(|_| anyhow!("wireguard private key must be 32 bytes"))?;
-    Ok(STANDARD.encode(PublicKey::from(&StaticSecret::from(bytes)).as_bytes()))
 }
 
 /// Returns a key Surfshark accepts, registering or rotating it as needed.
@@ -96,10 +86,7 @@ fn expiring(expires_at: Option<&str>, now: SystemTime) -> bool {
     let Some(expiry) = expires_at.and_then(parse_rfc3339) else {
         return false;
     };
-    let now = now
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    expiry <= now + RENEW_MARGIN_SECS
+    expiry <= epoch_secs(now) as i64 + RENEW_MARGIN_SECS
 }
 
 pub fn profile(c: &Cluster, key: &WgKey, cfg: &Config, cleanweb: bool) -> WgProfile {
@@ -144,7 +131,18 @@ pub fn render_conf(p: &WgProfile) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::{Context, anyhow};
     use base64::{Engine, engine::general_purpose::STANDARD};
+
+    fn public_from_private(private_b64: &str) -> anyhow::Result<String> {
+        let bytes = STANDARD
+            .decode(private_b64.trim())
+            .context("wireguard private key is not valid base64")?;
+        let bytes: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| anyhow!("wireguard private key must be 32 bytes"))?;
+        Ok(STANDARD.encode(PublicKey::from(&StaticSecret::from(bytes)).as_bytes()))
+    }
 
     const RFC_PRIVATE: &str = "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=";
     const RFC_PUBLIC: &str = "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=";

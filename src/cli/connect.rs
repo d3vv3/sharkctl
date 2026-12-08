@@ -1,14 +1,18 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use super::{ConnectProtocol, Ctx};
 use crate::{
-    backend::{Backend, Profile, nm::NmBackend},
+    backend::{
+        Backend, Profile,
+        nm::{ConnectError, NmBackend},
+    },
     openvpn,
     protocol::Protocol,
     servers::{ResolveError, load_clusters, resolve, short_name},
     store::{Config, Session},
+    time::now_secs,
     wireguard::{ensure_key, profile},
 };
 
@@ -43,6 +47,11 @@ pub fn pick_target(arg: Option<&str>, s: &Session, cfg: &Config) -> Result<Strin
         .ok_or_else(|| {
             anyhow::anyhow!("no target - run mako connect <location> (see mako locations)")
         })
+}
+
+/// NetworkManager reasons that mean the OpenVPN username or password was refused.
+fn credentials_rejected(e: &ConnectError) -> bool {
+    matches!(e, ConnectError::Failed { reason } if reason == "login-failed" || reason == "no-secrets")
 }
 
 /// Connects through `backend` and records `last_target` and the connection time only on success.
@@ -92,14 +101,21 @@ pub fn connect_with(
         }
     };
     let name = profile.name().to_string();
-    backend.connect(&profile)?;
+    if let Err(e) = backend.connect(&profile) {
+        if matches!(profile, Profile::OpenVpn(_))
+            && e.downcast_ref().is_some_and(credentials_rejected)
+        {
+            ctx.session.service_credentials = None;
+            bail!(
+                "OpenVPN login failed - cached credentials cleared, run mako connect again (if it still fails, press \"Generate credentials\" on my.surfshark.com)"
+            );
+        }
+        return Err(e);
+    }
 
     ctx.session.last_target = Some(target);
     ctx.session.connected_name = Some(name);
-    ctx.session.connected_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_secs());
+    ctx.session.connected_at = Some(now_secs());
     Ok(())
 }
 
@@ -107,14 +123,13 @@ pub fn connect_with(
 mod tests {
     use std::cell::RefCell;
 
-    use anyhow::bail;
     use mockito::{Mock, Server, ServerGuard};
 
     use super::*;
     use crate::{
         api::Api,
         backend::OvpnProfile,
-        backend::{ActiveInfo, Profile},
+        backend::{ActiveInfo, Profile, nm::ConnectError},
         store::{Paths, ServiceCredentials, Tokens, WgKey},
     };
 
@@ -123,12 +138,16 @@ mod tests {
     const OVPN_ONLY: &str = r#"[{"connectionName":"xx-old.prod.surfshark.com","country":"Nowhere","countryCode":"XX","location":"Oldtown","load":1,"type":"generic","tags":[]}]"#;
 
     struct Fake {
-        fail: bool,
+        fail: Option<ConnectError>,
         connected: RefCell<Vec<Profile>>,
     }
 
     impl Fake {
         fn new(fail: bool) -> Fake {
+            Fake::failing(fail.then(|| failed("ip-config-invalid")))
+        }
+
+        fn failing(fail: Option<ConnectError>) -> Fake {
             Fake {
                 fail,
                 connected: RefCell::default(),
@@ -136,13 +155,19 @@ mod tests {
         }
     }
 
+    fn failed(reason: &str) -> ConnectError {
+        ConnectError::Failed {
+            reason: reason.into(),
+        }
+    }
+
     impl Backend for Fake {
         fn connect(&self, p: &Profile) -> Result<()> {
             self.connected.borrow_mut().push(p.clone());
-            if self.fail {
-                bail!("connection failed: ip-config-invalid");
+            match &self.fail {
+                Some(e) => Err(e.clone().into()),
+                None => Ok(()),
             }
-            Ok(())
         }
         fn disconnect(&self) -> Result<bool> {
             Ok(false)
@@ -189,13 +214,6 @@ mod tests {
             api: Api::new(&server.url(), Some(tokens)).unwrap(),
         };
         (dir, ctx)
-    }
-
-    fn now_secs() -> u64 {
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
     }
 
     fn wg(ctx: &mut Ctx, backend: &Fake, arg: Option<&str>) -> Result<()> {
@@ -507,5 +525,68 @@ mod tests {
         assert!(err.to_string().contains("ip-config-invalid"), "{err:#}");
         assert_eq!(ctx.session.last_target.as_deref(), Some("us"));
         assert_eq!(ctx.session.connected_name, None);
+    }
+
+    #[test]
+    fn credentials_rejected_only_for_login_failures() {
+        assert!(credentials_rejected(&failed("login-failed")));
+        assert!(credentials_rejected(&failed("no-secrets")));
+        assert!(!credentials_rejected(&failed("ip-config-invalid")));
+        assert!(!credentials_rejected(&ConnectError::Timeout));
+    }
+
+    #[test]
+    fn openvpn_login_failure_clears_cached_credentials() {
+        let mut server = Server::new();
+        clusters_mock(&mut server, DE);
+        let (_dir, mut ctx) = ctx(&mut server, with_credentials());
+        seed_cert_files(&ctx);
+        let backend = Fake::failing(Some(failed("login-failed")));
+
+        let err = connect_with(
+            &mut ctx,
+            &backend,
+            Some("de"),
+            Some(Protocol::OpenVpnUdp),
+            false,
+        )
+        .unwrap_err();
+
+        let text = err.to_string();
+        assert!(text.contains("cached credentials cleared"), "{text}");
+        assert!(text.contains("Generate credentials"), "{text}");
+        assert_eq!(ctx.session.service_credentials, None);
+    }
+
+    #[test]
+    fn openvpn_other_failure_keeps_credentials() {
+        let mut server = Server::new();
+        clusters_mock(&mut server, DE);
+        let (_dir, mut ctx) = ctx(&mut server, with_credentials());
+        seed_cert_files(&ctx);
+
+        connect_with(
+            &mut ctx,
+            &Fake::new(true),
+            Some("de"),
+            Some(Protocol::OpenVpnUdp),
+            false,
+        )
+        .unwrap_err();
+
+        assert!(ctx.session.service_credentials.is_some());
+    }
+
+    #[test]
+    fn wireguard_login_failure_keeps_session_untouched() {
+        let mut server = Server::new();
+        clusters_mock(&mut server, DE);
+        let (_dir, mut ctx) = ctx(&mut server, with_credentials());
+        let backend = Fake::failing(Some(failed("login-failed")));
+
+        let err = wg(&mut ctx, &backend, Some("de")).unwrap_err();
+
+        assert!(err.to_string().contains("login-failed"), "{err:#}");
+        assert!(ctx.session.service_credentials.is_some());
     }
 }
