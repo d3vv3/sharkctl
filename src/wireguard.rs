@@ -14,7 +14,7 @@ use crate::{
 
 const ADDRESS: &str = "10.14.0.2/16";
 const DNS: [&str; 2] = ["162.252.172.57", "149.154.159.92"];
-const CLEANWEB_DNS: [&str; 2] = ["151.236.14.64", "203.21.66.129"];
+pub(crate) const CLEANWEB_DNS: [&str; 2] = ["151.236.14.64", "203.21.66.129"];
 const RENEW_MARGIN_SECS: i64 = 24 * 3600;
 
 pub fn generate_key() -> WgKey {

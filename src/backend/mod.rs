@@ -1,5 +1,5 @@
 pub mod nm;
-use std::fmt;
+use std::{fmt, path::PathBuf};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct WgProfile {
@@ -26,10 +26,33 @@ impl fmt::Debug for WgProfile {
     }
 }
 
-/// Placeholder until the OpenVPN task fills it in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OvpnProfile {
     pub name: String,
+    /// `host:port`
+    pub remote: String,
+    pub tcp: bool,
+    pub username: String,
+    pub password: String,
+    pub ca_path: PathBuf,
+    pub ta_path: PathBuf,
+    /// Only set for CleanWeb; otherwise the server pushes DNS.
+    pub dns: Option<Vec<String>>,
+}
+
+impl fmt::Debug for OvpnProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OvpnProfile")
+            .field("name", &self.name)
+            .field("remote", &self.remote)
+            .field("tcp", &self.tcp)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("ca_path", &self.ca_path)
+            .field("ta_path", &self.ta_path)
+            .field("dns", &self.dns)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,4 +81,38 @@ pub trait Backend {
     /// `false` when nothing was active.
     fn disconnect(&self) -> anyhow::Result<bool>;
     fn active(&self) -> anyhow::Result<Option<ActiveInfo>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_debug_output_redacts_secrets() {
+        let wg = WgProfile {
+            name: "mako-de-fra-wg".into(),
+            private_key: "wg-secret".into(),
+            peer_public_key: "pub".into(),
+            endpoint: "e".into(),
+            address: "a".into(),
+            dns: vec![],
+            mtu: 1350,
+        };
+        let ovpn = OvpnProfile {
+            name: "mako-de-fra-udp".into(),
+            remote: "de-fra.prod.surfshark.com:1194".into(),
+            tcp: false,
+            username: "svc-user".into(),
+            password: "svc-secret".into(),
+            ca_path: "/ca.crt".into(),
+            ta_path: "/ta.key".into(),
+            dns: None,
+        };
+        let text = format!("{:?} {:?}", Profile::WireGuard(wg), Profile::OpenVpn(ovpn));
+        assert!(
+            !text.contains("wg-secret") && !text.contains("svc-secret"),
+            "{text}"
+        );
+        assert!(text.contains("svc-user"), "{text}");
+    }
 }

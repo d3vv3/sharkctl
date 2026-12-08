@@ -1,10 +1,11 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use super::{ConnectProtocol, Ctx};
 use crate::{
     backend::{Backend, Profile, nm::NmBackend},
+    openvpn,
     protocol::Protocol,
     servers::{ResolveError, load_clusters, resolve, short_name},
     store::{Config, Session},
@@ -23,8 +24,6 @@ pub fn run(
         Some(ConnectProtocol::OpenvpnTcp) => Protocol::OpenVpnTcp,
         None => ctx.config.default_protocol,
     };
-    // before touching D-Bus, so this error shows even without NetworkManager
-    ensure_supported(protocol)?;
     connect_with(
         ctx,
         &NmBackend::new()?,
@@ -33,13 +32,6 @@ pub fn run(
         cleanweb,
     )?;
     println!("connected");
-    Ok(())
-}
-
-fn ensure_supported(protocol: Protocol) -> Result<()> {
-    if protocol != Protocol::WireGuard {
-        bail!("openvpn is not supported yet");
-    }
     Ok(())
 }
 
@@ -62,7 +54,6 @@ pub fn connect_with(
     cleanweb: bool,
 ) -> Result<()> {
     let protocol = protocol.unwrap_or(ctx.config.default_protocol);
-    ensure_supported(protocol)?;
     let target = pick_target(arg, &ctx.session, &ctx.config)?;
 
     let mut clusters = load_clusters(&mut ctx.api, &ctx.paths, false)?;
@@ -82,10 +73,26 @@ pub fn connect_with(
         cluster.load
     );
 
-    let key = ensure_key(&mut ctx.api, &mut ctx.session, SystemTime::now())?;
-    let wg = profile(cluster, &key, &ctx.config, cleanweb);
-    let name = wg.name.clone();
-    backend.connect(&Profile::WireGuard(wg))?;
+    let profile = match protocol {
+        Protocol::WireGuard => {
+            let key = ensure_key(&mut ctx.api, &mut ctx.session, SystemTime::now())?;
+            Profile::WireGuard(profile(cluster, &key, &ctx.config, cleanweb))
+        }
+        Protocol::OpenVpnUdp | Protocol::OpenVpnTcp => {
+            let creds = openvpn::ensure_credentials(&mut ctx.api, &mut ctx.session)?;
+            let (ca, ta) = openvpn::ensure_files(&ctx.paths, openvpn::ZIP_URL)?;
+            Profile::OpenVpn(openvpn::profile(
+                cluster,
+                protocol == Protocol::OpenVpnTcp,
+                &creds,
+                &ca,
+                &ta,
+                cleanweb || ctx.config.cleanweb,
+            ))
+        }
+    };
+    let name = profile.name().to_string();
+    backend.connect(&profile)?;
 
     ctx.session.last_target = Some(target);
     ctx.session.connected_name = Some(name);
@@ -106,8 +113,9 @@ mod tests {
     use super::*;
     use crate::{
         api::Api,
+        backend::OvpnProfile,
         backend::{ActiveInfo, Profile},
-        store::{Paths, Tokens, WgKey},
+        store::{Paths, ServiceCredentials, Tokens, WgKey},
     };
 
     const DE: &str = r#"[{"connectionName":"de-fra.prod.surfshark.com","country":"Germany","countryCode":"DE","location":"Frankfurt","pubKey":"serverpub=","load":10,"type":"generic","tags":[]}]"#;
@@ -328,10 +336,137 @@ mod tests {
         assert!(err.to_string().contains("no servers supporting"), "{err:#}");
     }
 
+    fn seed_cert_files(ctx: &Ctx) {
+        std::fs::create_dir_all(&ctx.paths.cert).unwrap();
+        std::fs::write(ctx.paths.cert.join("ca.crt"), "ca\n").unwrap();
+        std::fs::write(ctx.paths.cert.join("ta.key"), "ta\n").unwrap();
+    }
+
+    fn with_credentials() -> Session {
+        Session {
+            service_credentials: Some(ServiceCredentials {
+                username: "svc-user".into(),
+                password: "svc-pass".into(),
+            }),
+            ..Session::default()
+        }
+    }
+
+    fn ovpn_profile(backend: &Fake) -> OvpnProfile {
+        match backend.connected.borrow().last() {
+            Some(Profile::OpenVpn(p)) => p.clone(),
+            other => panic!("expected an openvpn profile, got {other:?}"),
+        }
+    }
+
     #[test]
-    fn connect_rejects_openvpn_for_now() {
+    fn connect_openvpn_builds_profile_and_records_state() {
         let mut server = Server::new();
+        clusters_mock(&mut server, DE);
+        let (_dir, mut ctx) = ctx(&mut server, with_credentials());
+        seed_cert_files(&ctx);
+        let backend = Fake::new(false);
+
+        connect_with(
+            &mut ctx,
+            &backend,
+            Some("de"),
+            Some(Protocol::OpenVpnTcp),
+            false,
+        )
+        .unwrap();
+
+        let p = ovpn_profile(&backend);
+        assert_eq!(p.name, "mako-de-fra-tcp");
+        assert_eq!(p.remote, "de-fra.prod.surfshark.com:1443");
+        assert!(p.tcp);
+        assert_eq!(p.dns, None);
+        assert_eq!(p.ca_path, ctx.paths.cert.join("ca.crt"));
+        assert_eq!(ctx.session.last_target.as_deref(), Some("de"));
+        assert_eq!(
+            ctx.session.connected_name.as_deref(),
+            Some("mako-de-fra-tcp")
+        );
+        assert!(now_secs().abs_diff(ctx.session.connected_at.unwrap()) < 5);
+    }
+
+    #[test]
+    fn connect_openvpn_uses_cleanweb_dns_from_flag_or_config() {
+        let mut server = Server::new();
+        clusters_mock(&mut server, DE);
+        let (_dir, mut ctx) = ctx(&mut server, with_credentials());
+        seed_cert_files(&ctx);
+        let backend = Fake::new(false);
+
+        connect_with(
+            &mut ctx,
+            &backend,
+            Some("de"),
+            Some(Protocol::OpenVpnUdp),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            ovpn_profile(&backend).dns,
+            Some(vec!["151.236.14.64".into(), "203.21.66.129".into()])
+        );
+
+        ctx.config.cleanweb = true;
+        connect_with(
+            &mut ctx,
+            &backend,
+            Some("de"),
+            Some(Protocol::OpenVpnUdp),
+            false,
+        )
+        .unwrap();
+        assert!(ovpn_profile(&backend).dns.is_some());
+    }
+
+    #[test]
+    fn connect_openvpn_fetches_and_keeps_missing_credentials() {
+        let mut server = Server::new();
+        clusters_mock(&mut server, DE);
+        server
+            .mock("GET", "/v1/account/users/me")
+            .with_status(200)
+            .with_body(r#"{"serviceCredentials":{"username":"svc-user","password":"svc-pass"}}"#)
+            .create();
         let (_dir, mut ctx) = ctx(&mut server, Session::default());
+        seed_cert_files(&ctx);
+        let backend = Fake::new(false);
+
+        connect_with(
+            &mut ctx,
+            &backend,
+            Some("de"),
+            Some(Protocol::OpenVpnUdp),
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(ovpn_profile(&backend).username, "svc-user");
+        assert_eq!(
+            ctx.session.service_credentials.as_ref().unwrap().username,
+            "svc-user"
+        );
+    }
+
+    #[test]
+    fn connect_openvpn_without_credentials_never_reaches_the_backend() {
+        let mut server = Server::new();
+        clusters_mock(&mut server, DE);
+        server
+            .mock("GET", "/v1/account/users/me")
+            .with_status(200)
+            .with_body(r#"{"email":"a@b.c"}"#)
+            .create();
+        let before = Session {
+            last_target: Some("us".into()),
+            ..Session::default()
+        };
+        let (_dir, mut ctx) = ctx(&mut server, before);
+        seed_cert_files(&ctx);
         let backend = Fake::new(false);
 
         let err = connect_with(
@@ -343,7 +478,34 @@ mod tests {
         )
         .unwrap_err();
 
-        assert_eq!(err.to_string(), "openvpn is not supported yet");
+        assert!(err.to_string().contains("Generate credentials"), "{err:#}");
         assert!(backend.connected.borrow().is_empty());
+        assert_eq!(ctx.session.last_target.as_deref(), Some("us"));
+    }
+
+    #[test]
+    fn connect_openvpn_failure_keeps_previous_state() {
+        let mut server = Server::new();
+        clusters_mock(&mut server, DE);
+        let before = Session {
+            last_target: Some("us".into()),
+            ..with_credentials()
+        };
+        let (_dir, mut ctx) = ctx(&mut server, before);
+        seed_cert_files(&ctx);
+        let backend = Fake::new(true);
+
+        let err = connect_with(
+            &mut ctx,
+            &backend,
+            Some("de"),
+            Some(Protocol::OpenVpnUdp),
+            false,
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("ip-config-invalid"), "{err:#}");
+        assert_eq!(ctx.session.last_target.as_deref(), Some("us"));
+        assert_eq!(ctx.session.connected_name, None);
     }
 }

@@ -10,12 +10,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, anyhow};
 use zbus::export::futures_core::Stream;
 use zbus::proxy::CacheProperties;
 use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, block_on};
 
-use super::{ActiveInfo, Backend, Profile, WgProfile};
+use super::{ActiveInfo, Backend, OvpnProfile, Profile, WgProfile};
 
 pub type Settings = HashMap<String, HashMap<String, OwnedVariant>>;
 
@@ -85,6 +85,13 @@ fn set(s: &mut Settings, section: &str, key: &str, v: OwnedVariant) {
     s.entry(section.into()).or_default().insert(key.into(), v);
 }
 
+fn string_map(items: &[(&str, &str)]) -> HashMap<String, String> {
+    items
+        .iter()
+        .map(|(k, v)| ((*k).into(), (*v).into()))
+        .collect()
+}
+
 fn dict(items: Vec<(&str, OwnedVariant)>) -> HashMap<String, OwnedVariant> {
     items.into_iter().map(|(k, v)| (k.into(), v)).collect()
 }
@@ -113,7 +120,7 @@ fn uuid_v4() -> anyhow::Result<String> {
 pub fn nm_settings(p: &Profile) -> anyhow::Result<Settings> {
     let mut s = match p {
         Profile::WireGuard(w) => wireguard_settings(w)?,
-        Profile::OpenVpn(_) => bail!("openvpn is not supported yet"),
+        Profile::OpenVpn(o) => openvpn_settings(o)?,
     };
     set(&mut s, "connection", "id", ov(p.name())?);
     set(&mut s, "connection", "uuid", ov(uuid_v4()?)?);
@@ -136,16 +143,7 @@ fn wireguard_settings(w: &WgProfile) -> anyhow::Result<Settings> {
         .ok()
         .filter(|n| *n <= 32)
         .with_context(|| format!("invalid prefix length in {:?}", w.address))?;
-    let dns = w
-        .dns
-        .iter()
-        .map(|d| {
-            let ip: Ipv4Addr = d
-                .parse()
-                .with_context(|| format!("invalid dns server {d:?}"))?;
-            Ok(u32::from_ne_bytes(ip.octets()))
-        })
-        .collect::<anyhow::Result<Vec<u32>>>()?;
+    let dns = dns_to_u32(&w.dns)?;
 
     let peer = dict(vec![
         ("public-key", ov(w.peer_public_key.as_str())?),
@@ -169,6 +167,78 @@ fn wireguard_settings(w: &WgProfile) -> anyhow::Result<Settings> {
     set(&mut s, "ipv4", "method", ov("manual")?);
     set(&mut s, "ipv4", "address-data", ov(vec![address])?);
     set(&mut s, "ipv4", "dns", ov(dns)?);
+    Ok(s)
+}
+
+/// NetworkManager stores IPv4 addresses as network-byte-order `u32`s.
+fn dns_to_u32(servers: &[String]) -> anyhow::Result<Vec<u32>> {
+    servers
+        .iter()
+        .map(|d| {
+            let ip: Ipv4Addr = d
+                .parse()
+                .with_context(|| format!("invalid dns server {d:?}"))?;
+            Ok(u32::from_ne_bytes(ip.octets()))
+        })
+        .collect()
+}
+
+fn openvpn_settings(o: &OvpnProfile) -> anyhow::Result<Settings> {
+    let path = |p: &std::path::Path| {
+        p.to_str()
+            .map(str::to_string)
+            .with_context(|| format!("path {} is not valid utf-8", p.display()))
+    };
+    let (ca, ta) = (path(&o.ca_path)?, path(&o.ta_path)?);
+    let data = string_map(&[
+        ("connection-type", "password"),
+        ("remote", &o.remote),
+        ("proto-tcp", if o.tcp { "yes" } else { "no" }),
+        ("username", &o.username),
+        // 0: NetworkManager owns the secret and does not prompt for it
+        ("password-flags", "0"),
+        ("ca", &ca),
+        ("ta", &ta),
+        ("ta-dir", "1"),
+        ("cipher", "AES-256-CBC"),
+        // openvpn 2.6+ no longer offers CBC unless it is in this list
+        (
+            "data-ciphers",
+            "AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC",
+        ),
+        ("data-ciphers-fallback", "AES-256-CBC"),
+        ("auth", "SHA512"),
+        ("remote-cert-tls", "server"),
+        ("tunnel-mtu", "1500"),
+        ("mssfix", "1450"),
+        ("ping", "15"),
+        ("ping-restart", "0"),
+        ("reneg-seconds", "0"),
+        ("dev-type", "tun"),
+    ]);
+
+    let mut s = Settings::new();
+    set(&mut s, "connection", "type", ov("vpn")?);
+    set(
+        &mut s,
+        "vpn",
+        "service-type",
+        ov("org.freedesktop.NetworkManager.openvpn")?,
+    );
+    set(&mut s, "vpn", "user-name", ov(o.username.as_str())?);
+    set(&mut s, "vpn", "data", ov(data)?);
+    set(
+        &mut s,
+        "vpn",
+        "secrets",
+        ov(string_map(&[("password", &o.password)]))?,
+    );
+    set(&mut s, "ipv4", "method", ov("auto")?);
+    if let Some(dns) = &o.dns {
+        set(&mut s, "ipv4", "dns", ov(dns_to_u32(dns)?)?);
+        // otherwise the pushed servers would be asked as well and CleanWeb would be bypassed
+        set(&mut s, "ipv4", "ignore-auto-dns", ov(true)?);
+    }
     Ok(s)
 }
 
@@ -636,11 +706,172 @@ mod tests {
         );
     }
 
+    fn ovpn() -> OvpnProfile {
+        OvpnProfile {
+            name: "mako-de-fra-udp".into(),
+            remote: "de-fra.prod.surfshark.com:1194".into(),
+            tcp: false,
+            username: "svc-user".into(),
+            password: "svc-secret".into(),
+            ca_path: "/home/u/.cert/mako/ca.crt".into(),
+            ta_path: "/home/u/.cert/mako/ta.key".into(),
+            dns: None,
+        }
+    }
+
+    fn ovpn_settings(p: OvpnProfile) -> Settings {
+        nm_settings(&Profile::OpenVpn(p)).unwrap()
+    }
+
+    fn ss_map(v: &OwnedVariant) -> HashMap<String, String> {
+        HashMap::<String, String>::try_from(v.try_clone().unwrap()).unwrap()
+    }
+
     #[test]
-    fn openvpn_is_not_supported_yet() {
-        let p = Profile::OpenVpn(OvpnProfile { name: "x".into() });
-        let err = nm_settings(&p).unwrap_err().to_string();
-        assert_eq!(err, "openvpn is not supported yet");
+    fn ovpn_settings_have_safety_flags_and_secret() {
+        let s = ovpn_settings(ovpn());
+        assert!(!bool::try_from(get(&s, "connection", "autoconnect")).unwrap());
+        assert_eq!(strings(get(&s, "ipv4", "dns-search")), ["~."]);
+        assert_eq!(i32::try_from(get(&s, "ipv4", "dns-priority")).unwrap(), -50);
+        assert_eq!(
+            <&str>::try_from(get(&s, "ipv6", "method")).unwrap(),
+            "disabled"
+        );
+        assert_eq!(<&str>::try_from(get(&s, "ipv4", "method")).unwrap(), "auto");
+        assert_eq!(
+            <&str>::try_from(get(&s, "connection", "type")).unwrap(),
+            "vpn"
+        );
+        assert_eq!(
+            <&str>::try_from(get(&s, "connection", "id")).unwrap(),
+            "mako-de-fra-udp"
+        );
+        assert_eq!(
+            <&str>::try_from(get(&s, "vpn", "service-type")).unwrap(),
+            "org.freedesktop.NetworkManager.openvpn"
+        );
+        assert_eq!(
+            <&str>::try_from(get(&s, "vpn", "user-name")).unwrap(),
+            "svc-user"
+        );
+        assert_eq!(
+            ss_map(get(&s, "vpn", "secrets")),
+            HashMap::from([("password".to_string(), "svc-secret".to_string())])
+        );
+        for (k, v) in ss_map(get(&s, "vpn", "data")) {
+            assert!(!v.contains("svc-secret"), "password leaked in vpn.data {k}");
+        }
+        assert!(!ss_map(get(&s, "vpn", "data")).contains_key("password"));
+        // the password must not be in any other setting either
+        for (section, keys) in &s {
+            for (k, v) in keys {
+                if (section.as_str(), k.as_str()) != ("vpn", "secrets") {
+                    assert!(!format!("{v:?}").contains("svc-secret"), "{section}.{k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ovpn_settings_vpn_data_values() {
+        let data = ss_map(get(&ovpn_settings(ovpn()), "vpn", "data"));
+        let expect = HashMap::from(
+            [
+                ("remote", "de-fra.prod.surfshark.com:1194"),
+                ("proto-tcp", "no"),
+                ("connection-type", "password"),
+                ("username", "svc-user"),
+                ("password-flags", "0"),
+                ("ca", "/home/u/.cert/mako/ca.crt"),
+                ("ta", "/home/u/.cert/mako/ta.key"),
+                ("ta-dir", "1"),
+                ("cipher", "AES-256-CBC"),
+                (
+                    "data-ciphers",
+                    "AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC",
+                ),
+                ("data-ciphers-fallback", "AES-256-CBC"),
+                ("auth", "SHA512"),
+                ("remote-cert-tls", "server"),
+                ("tunnel-mtu", "1500"),
+                ("mssfix", "1450"),
+                ("ping", "15"),
+                ("ping-restart", "0"),
+                ("reneg-seconds", "0"),
+                ("dev-type", "tun"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string())),
+        );
+        assert_eq!(data, expect);
+    }
+
+    #[test]
+    fn ovpn_tcp_sets_proto_tcp() {
+        let p = OvpnProfile {
+            tcp: true,
+            remote: "de-fra.prod.surfshark.com:1443".into(),
+            ..ovpn()
+        };
+        let data = ss_map(get(&ovpn_settings(p), "vpn", "data"));
+        assert_eq!(data["proto-tcp"], "yes");
+        assert_eq!(data["remote"], "de-fra.prod.surfshark.com:1443");
+    }
+
+    #[test]
+    fn ovpn_without_cleanweb_leaves_dns_to_the_server() {
+        let s = ovpn_settings(ovpn());
+        assert!(!s["ipv4"].contains_key("dns"));
+        assert!(!s["ipv4"].contains_key("ignore-auto-dns"));
+    }
+
+    #[test]
+    fn ovpn_cleanweb_dns_is_set_and_exclusive() {
+        let p = OvpnProfile {
+            dns: Some(vec!["151.236.14.64".into(), "203.21.66.129".into()]),
+            ..ovpn()
+        };
+        let s = ovpn_settings(p);
+        let dns = get(&s, "ipv4", "dns");
+        assert_eq!(sig(dns), "au");
+        assert_eq!(
+            Vec::<u32>::try_from(dns.try_clone().unwrap()).unwrap(),
+            [
+                u32::from_ne_bytes([151, 236, 14, 64]),
+                u32::from_ne_bytes([203, 21, 66, 129])
+            ]
+        );
+        assert!(bool::try_from(get(&s, "ipv4", "ignore-auto-dns")).unwrap());
+    }
+
+    #[test]
+    fn ovpn_settings_dbus_types() {
+        let s = ovpn_settings(ovpn());
+        for (section, key, expected) in [
+            ("connection", "id", "s"),
+            ("connection", "uuid", "s"),
+            ("connection", "type", "s"),
+            ("connection", "autoconnect", "b"),
+            ("ipv4", "method", "s"),
+            ("ipv4", "dns-search", "as"),
+            ("ipv4", "dns-priority", "i"),
+            ("ipv6", "method", "s"),
+            ("vpn", "service-type", "s"),
+            ("vpn", "user-name", "s"),
+            ("vpn", "data", "a{ss}"),
+            ("vpn", "secrets", "a{ss}"),
+        ] {
+            assert_eq!(sig(get(&s, section, key)), expected, "{section}.{key}");
+        }
+    }
+
+    #[test]
+    fn ovpn_bad_dns_is_an_error_without_secrets() {
+        let p = OvpnProfile {
+            dns: Some(vec!["not-an-ip".into()]),
+            ..ovpn()
+        };
+        let err = nm_settings(&Profile::OpenVpn(p)).unwrap_err();
+        assert!(!format!("{err:#}").contains("svc-secret"));
     }
 
     #[test]

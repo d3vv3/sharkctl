@@ -17,6 +17,9 @@ pub struct Paths {
     pub state: PathBuf,
     pub cache: PathBuf,
     pub data: PathBuf,
+    /// Where NetworkManager reads the OpenVPN CA and tls-auth key; `~/.cert` gets an SELinux
+    /// label NetworkManager may read, `~/.local/share` does not.
+    pub cert: PathBuf,
 }
 
 impl Paths {
@@ -26,7 +29,10 @@ impl Paths {
         }
         let dirs = directories::ProjectDirs::from("", "", "mako")
             .ok_or_else(|| anyhow!("cannot determine home directory - set MAKO_HOME"))?;
+        let home = directories::BaseDirs::new()
+            .ok_or_else(|| anyhow!("cannot determine home directory - set MAKO_HOME"))?;
         Ok(Paths {
+            cert: home.home_dir().join(".cert").join("mako"),
             config: dirs.config_dir().to_path_buf(),
             state: dirs
                 .state_dir()
@@ -43,6 +49,7 @@ impl Paths {
             state: root.join("state"),
             cache: root.join("cache"),
             data: root.join("data"),
+            cert: root.join("cert"),
         }
     }
 
@@ -448,5 +455,6 @@ mod tests {
         );
         assert_eq!(p.openvpn_dir(), std::path::Path::new("/x/data/openvpn"));
         assert_eq!(p.configs_dir(), std::path::Path::new("/x/data/configs"));
+        assert_eq!(p.cert, std::path::Path::new("/x/cert"));
     }
 }
