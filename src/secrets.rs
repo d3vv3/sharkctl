@@ -18,8 +18,8 @@ use crate::store::Paths;
 #[cfg(debug_assertions)]
 use crate::store::{REDACTED, write_atomic};
 
-const APPLICATION: &str = "mako-vpn";
-const LABEL: &str = "mako session secrets";
+const APPLICATION: &str = "sharkctl";
+const LABEL: &str = "sharkctl session secrets";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
@@ -28,9 +28,9 @@ pub enum SecretError {
     )]
     Unavailable(String),
     #[error(
-        "the mako keyring item is corrupt - remove it with: secret-tool clear application mako-vpn"
+        "the sharkctl keyring item is corrupt - remove it with: secret-tool clear application sharkctl state-dir {0}"
     )]
-    Corrupt,
+    Corrupt(String),
 }
 
 pub trait SecretStore {
@@ -42,11 +42,26 @@ pub trait SecretStore {
 }
 
 /// Whether a prompt could be shown; `secret-service` waits for prompts without a timeout, so
-/// without a display (e.g. over SSH) mako must not ask.
+/// without a display (e.g. over SSH) sharkctl must not ask.
 pub fn may_prompt(wayland: Option<&str>, display: Option<&str>) -> bool {
     [wayland, display]
         .iter()
         .any(|v| v.is_some_and(|v| !v.is_empty()))
+}
+
+/// The `state-dir` attribute: the absolute state dir, which need not exist yet.
+fn state_dir_attribute(paths: &Paths) -> Result<String> {
+    let dir = std::path::absolute(&paths.state)?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+impl SecretError {
+    /// For a secret that is not valid JSON; the hint names this state dir's item.
+    pub fn corrupt(paths: &Paths) -> SecretError {
+        let dir = state_dir_attribute(paths)
+            .unwrap_or_else(|_| paths.state.to_string_lossy().into_owned());
+        SecretError::Corrupt(dir)
+    }
 }
 
 /// One keyring item per state dir. Connects on every call, never in `new`.
@@ -57,9 +72,8 @@ pub struct KeyringStore {
 
 impl KeyringStore {
     pub fn new(paths: &Paths) -> Result<KeyringStore> {
-        let dir = std::path::absolute(&paths.state)?;
         Ok(KeyringStore {
-            state_dir: dir.to_string_lossy().into_owned(),
+            state_dir: state_dir_attribute(paths)?,
         })
     }
 
@@ -105,7 +119,10 @@ impl SecretStore for KeyringStore {
             newest.map(|(_, item)| item.get_secret()).transpose()
         })?;
         found
-            .map(|bytes| String::from_utf8(bytes).map_err(|_| SecretError::Corrupt.into()))
+            .map(|bytes| {
+                String::from_utf8(bytes)
+                    .map_err(|_| SecretError::Corrupt(self.state_dir.clone()).into())
+            })
             .transpose()
     }
 
@@ -217,7 +234,7 @@ impl SecretStore for FileStore {
     }
 }
 
-/// `secrets_file` is the caller's `MAKO_SECRETS_FILE`; it is honoured in debug builds only.
+/// `secrets_file` is the caller's `SHARKCTL_SECRETS_FILE`; it is honoured in debug builds only.
 pub fn open_store(paths: &Paths, secrets_file: Option<&str>) -> Result<Box<dyn SecretStore>> {
     #[cfg(debug_assertions)]
     if let Some(file) = secrets_file.filter(|f| !f.is_empty()) {
@@ -308,8 +325,8 @@ mod tests {
             .contains("org.freedesktop.DBus.Error.ServiceUnknown")
         );
         assert_eq!(
-            SecretError::Corrupt.to_string(),
-            "the mako keyring item is corrupt - remove it with: secret-tool clear application mako-vpn"
+            SecretError::Corrupt("/s/state".into()).to_string(),
+            "the sharkctl keyring item is corrupt - remove it with: secret-tool clear application sharkctl state-dir /s/state"
         );
     }
 

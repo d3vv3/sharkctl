@@ -1,4 +1,4 @@
-# mako - a Surfshark CLI client in Rust
+# sharkctl - a Surfshark CLI client in Rust
 
 Status: approved 2026-12-07
 Project location: ~/projects/mako (new git repo; nothing exists yet)
@@ -7,7 +7,7 @@ Project location: ~/projects/mako (new git repo; nothing exists yet)
 
 A small, terminal-only replacement for Surfshark's official app on the
 user's laptop (Fedora 45, Sway, NetworkManager, systemd-resolved, user is
-in `wheel`). mako logs in to Surfshark, collects VPN configs, creates the
+in `wheel`). sharkctl logs in to Surfshark, collects VPN configs, creates the
 credentials each protocol needs, lists locations, and connects and
 disconnects, all from the command line.
 
@@ -15,7 +15,7 @@ disconnects, all from the command line.
 
 - Log in (email + password + 2FA, or login code), keep the session alive,
   log out.
-- Collect all WireGuard and OpenVPN configs, on demand (`mako fetch`)
+- Collect all WireGuard and OpenVPN configs, on demand (`sharkctl fetch`)
   and automatically when `connect` needs something.
 - Create and register a WireGuard keypair automatically; renew/rotate it
   when Surfshark expires it.
@@ -39,7 +39,7 @@ disconnects, all from the command line.
 ## Anti-goals
 
 - Leaving the laptop without working network or DNS after a failed
-  connect/disconnect or a mako crash.
+  connect/disconnect or a sharkctl crash.
 - Writing the account password anywhere on disk.
 - Writing VPN secrets (WireGuard private key, OpenVPN password) into
   NetworkManager's persistent profiles, or exposing them on a command
@@ -63,7 +63,7 @@ A. NetworkManager over D-Bus via `zbus` - CHOSEN by the user.
    `AddAndActivateConnection2` and `persist=volatile`: they live in
    memory only and NetworkManager deletes them when they deactivate.
    Secrets are passed as D-Bus values, never on a command line or on
-   disk. mako can wait for the activation state signals and report the
+   disk. sharkctl can wait for the activation state signals and report the
    real failure reason. DNS/routing stay with NetworkManager and
    systemd-resolved, survives suspend and wifi changes.
 B. Run `nmcli` (import + up). Less code, but secrets end up on the
@@ -110,7 +110,7 @@ Servers
   connectionName (`<short>.prod.surfshark.com`), pubKey (WireGuard key,
   null for the 7 obfuscated), load (0-100), type, tags (p2p, virtual,
   physical, onboarding, cost, ...), coordinates, transitCluster.
-- Parse leniently: unknown fields/types/tags must not break mako.
+- Parse leniently: unknown fields/types/tags must not break sharkctl.
 
 WireGuard
 - Keypair: 32 bytes from `getrandom` -> `x25519_dalek::StaticSecret`
@@ -135,7 +135,7 @@ OpenVPN
   tls-auth key (key-direction 1), cipher AES-256-CBC, auth SHA512,
   remote-cert-tls server, tun-mtu 1500, mssfix 1450, ping 15,
   ping-restart 0, reneg-sec 0, auth-user-pass.
-- So mako downloads the zip once, extracts the CA and tls-auth key, and
+- So sharkctl downloads the zip once, extracts the CA and tls-auth key, and
   builds profiles for ANY cluster from the template - including the 36
   static servers that are not in the zip.
 - Username/password = service credentials.
@@ -148,21 +148,21 @@ IP check
 ### CLI (clap derive)
 
 ```
-mako login [--code]          # default: email + password (+ 2FA prompt)
-mako logout
-mako whoami                  # email, service creds present, WG key expiry (the API has no subscription expiry)
+sharkctl login [--code]          # default: email + password (+ 2FA prompt)
+sharkctl logout
+sharkctl whoami                  # email, service creds present, WG key expiry (the API has no subscription expiry)
 
-mako locations [--country DE] [--city NAME] [--type generic|static|obfuscated]
+sharkctl locations [--country DE] [--city NAME] [--type generic|static|obfuscated]
                [--p2p] [--protocol wireguard|openvpn] [--sort load|name] [--json]
-mako fetch [--protocol wireguard|openvpn|all] [--force]
+sharkctl fetch [--protocol wireguard|openvpn|all] [--force]
 
-mako connect [TARGET] [--protocol wireguard|openvpn-udp|openvpn-tcp] [--cleanweb]
-mako disconnect
-mako status [--json]
+sharkctl connect [TARGET] [--protocol wireguard|openvpn-udp|openvpn-tcp] [--cleanweb]
+sharkctl disconnect
+sharkctl status [--json]
 
-mako key show | rotate
-mako config get|set KEY [VALUE]   # default-protocol, cleanweb, home-country, api-base-url, mtu
-mako completions <shell>
+sharkctl key show | rotate
+sharkctl config get|set KEY [VALUE]   # default-protocol, cleanweb, home-country, api-base-url, mtu
+sharkctl completions <shell>
 ```
 
 TARGET resolution (only among clusters usable with the chosen protocol;
@@ -179,29 +179,29 @@ VPN is active (the IP check would otherwise report the VPN's country).
 
 ### Files
 
-- `~/.config/mako/config.toml` - settings.
-- `~/.local/state/mako/session.json` (0600, dir 0700) - token,
+- `~/.config/sharkctl/config.toml` - settings.
+- `~/.local/state/sharkctl/session.json` (0600, dir 0700) - token,
   renewToken, WireGuard private key, service credentials, key expiry,
   last target, connected_at (UNIX seconds) and connected_name (the
   connection connected_at belongs to). Never the account password.
-- `~/.cache/mako/servers.json` - cluster list + fetch time; refresh if
+- `~/.cache/sharkctl/servers.json` - cluster list + fetch time; refresh if
   older than 1h, on `--force`, or when a target is not found.
-- `~/.cert/mako/ca.crt`, `ta.key` - extracted from the zip. They live
+- `~/.cert/sharkctl/ca.crt`, `ta.key` - extracted from the zip. They live
   in `~/.cert` so SELinux lets NetworkManager read them.
-- `mako fetch` output (the "collect all configs" goal):
-  `~/.local/share/mako/configs/wireguard/<short>.conf` (wg-quick format,
+- `sharkctl fetch` output (the "collect all configs" goal):
+  `~/.local/share/sharkctl/configs/wireguard/<short>.conf` (wg-quick format,
   contains private key -> 0600) and
-  `~/.local/share/mako/configs/openvpn/<short>_{udp,tcp}.ovpn` (generated
-  from template). These are for use outside mako; `connect` does not
+  `~/.local/share/sharkctl/configs/openvpn/<short>_{udp,tcp}.ovpn` (generated
+  from template). These are for use outside sharkctl; `connect` does not
   need them.
 
 ### NetworkManager backend (zbus async API, driven with `block_on`)
 
 - `trait Backend { connect(&Profile), disconnect(), active() }`;
   one implementation `NmBackend`.
-- Connections named `mako-<short>-<proto>`; WireGuard interface name is
-  always `mako-wg` (only one mako connection at a time).
-- Before connecting, deactivate any active `mako-*` connection.
+- Connections named `sharkctl-<short>-<proto>`; WireGuard interface name is
+  always `sharkctl-wg` (only one sharkctl connection at a time).
+- Before connecting, deactivate any active `sharkctl-*` connection.
 - Create with `org.freedesktop.NetworkManager.AddAndActivateConnection2`
   (device "/", specific object "/", options `{persist: "volatile"}`).
   Then follow the ActiveConnection `StateChanged` signal until
@@ -220,7 +220,7 @@ VPN is active (the IP check would otherwise report the VPN's country).
   tunnel-mtu, mssfix, ping, reneg-seconds (exact key names: check
   NetworkManager-openvpn's properties), `vpn.secrets {password}`.
 - Disconnect: `DeactivateConnection` (volatile -> NM deletes it).
-- Status: find active `mako-*` connection, show server/protocol/since,
+- Status: find active `sharkctl-*` connection, show server/protocol/since,
   then `GET /v1/server/user`.
 - Polkit: works without a prompt because the user is in `wheel`; note in
   README. Non-wheel fallback (`connection.permissions user:$USER`) is
@@ -250,7 +250,7 @@ rpassword, anyhow, comfy-table. Dev: mockito, tempfile.
 
 ### UX
 
-- One-line errors with a hint (`not logged in - run mako login`).
+- One-line errors with a hint (`not logged in - run sharkctl login`).
 - `--json` on locations and status.
 - Token renewal is silent.
 
@@ -278,14 +278,14 @@ rpassword, anyhow, comfy-table. Dev: mockito, tempfile.
   locations, connect WireGuard and OpenVPN UDP/TCP to a generic and a
   static server, `status` shows Surfshark IP, `resolvectl status` shows
   only Surfshark DNS on the default route, disconnect restores normal
-  DNS/routes, kill mako during connect and check nothing is left.
+  DNS/routes, kill sharkctl during connect and check nothing is left.
 
 ## Risks
 
 - Undocumented API changes, or blocked user agents.
 - SELinux on Fedora may stop the NetworkManager OpenVPN plugin from
   reading CA/ta files from the home directory. Verify in phase 4; if
-  denied, put them under `~/.cert/mako/` (labelled home_cert_t) or pass
+  denied, put them under `~/.cert/sharkctl/` (labelled home_cert_t) or pass
   them inline if the plugin supports it.
 - AES-256-CBC with OpenVPN 2.6 (data-ciphers fallback) - verify in the
   end-to-end test.
@@ -300,8 +300,8 @@ D-Bus plumbing, exact NetworkManager-openvpn key names.
 
 - Code login returns `expiresAfter` (seconds), not `expiresAt`.
 - `whoami` shows no subscription expiry; the API has no such field.
-- The OpenVPN CA and ta files live in `~/.cert/mako/`, not under
-  `~/.local/share/mako/`, because of the SELinux risk above.
+- The OpenVPN CA and ta files live in `~/.cert/sharkctl/`, not under
+  `~/.local/share/sharkctl/`, because of the SELinux risk above.
 - Target resolution prefers generic servers over static ones in the
   country, prefix, city and name tiers.
 
@@ -310,8 +310,8 @@ D-Bus plumbing, exact NetworkManager-openvpn key names.
 - **Keyring.** Session secrets (tokens, WireGuard key, OpenVPN service
   credentials) live in the Freedesktop Secret Service, in the `default`
   collection (`login` in gnome-keyring), never in `session.json`. One
-  item per state dir: label `mako session secrets`, attributes
-  `application = mako-vpn` and `state-dir` (absolute path). The secret is
+  item per state dir: label `sharkctl session secrets`, attributes
+  `application = sharkctl` and `state-dir` (absolute path). The secret is
   JSON. There is no plain-file fallback.
 - **Public file.** `session.json` keeps `last_target`, `connected_at` and
   `connected_name`. Writes read the file as a JSON map, change only those
@@ -325,33 +325,37 @@ D-Bus plumbing, exact NetworkManager-openvpn key names.
   Otherwise it fails with `cannot use the system keyring (<reason>) -
   unlock it, e.g. by logging in to the desktop, and retry`. `status` never
   unlocks: it prints the connection info, warns `keyring unavailable -
-  skipping IP check` and exits 0.
-- **Corrupt item.** Fails with `the mako keyring item is corrupt - remove
-  it with: secret-tool clear application mako-vpn`, with no parser text.
+  skipping IP check` and exits 0. `delete` (called when all secrets are
+  cleared) unlocks under the same display rule, because deleting from a
+  locked collection fails instead of prompting.
+- **Corrupt item.** Fails with `the sharkctl keyring item is corrupt - remove
+  it with: secret-tool clear application sharkctl state-dir <path>`, with the
+  real state dir and no parser text.
 - **Migration.** The first required load that finds v1 secret keys in
   `session.json` writes them to the keyring (merged with any existing
   item, file values win), then removes the keys from the file and prints
   `moved secrets from session.json to the system keyring`. If the keyring
   fails, the file is unchanged. `status` does not migrate. While v1 keys
   remain it skips the IP check, because renewed tokens could not be saved,
-  and warns `secrets not moved to the keyring yet - run mako whoami once;
+  and warns `secrets not moved to the keyring yet - run sharkctl whoami once;
   skipping IP check`. Other saves leave the secret item alone and warn
   `not saving login changes until secrets are moved to the keyring - run
-  mako whoami`.
+  sharkctl whoami`.
 - **Save order.** Changed secrets are saved before the public file, or the
   item is deleted when all are empty. The public file is written only if
   its part changed.
 - **Ctrl-C during `connect`.** The handler is installed once, only in
-  `connect`. Before mako changes connections, Ctrl-C exits 130 at once. From
-  just before the old mako connections are deactivated until activation
+  `connect`. Before sharkctl changes connections, Ctrl-C exits 130 at once
+  and does not save tokens renewed in that run, like the default SIGINT. From
+  just before the old sharkctl connections are deactivated until activation
   settles, the first Ctrl-C prints `cancelling...`. The code checks the flag
   while waiting and around `add_and_activate`. An activation that succeeds
   with the flag set counts as cancelled and is deactivated. The result is
-  `ConnectError::Cancelled`: exit 130 and `mako: connect cancelled - not
-  connected to the VPN`, with ` - run mako disconnect` added if the cleanup
+  `ConnectError::Cancelled`: exit 130 and `sharkctl: connect cancelled - not
+  connected to the VPN`, with ` - run sharkctl disconnect` added if the cleanup
   failed. Nothing is recorded and OpenVPN credentials are kept. A second
-  Ctrl-C exits 130 at once with `stopped - a mako connection may be left,
-  run mako disconnect`.
+  Ctrl-C exits 130 at once with `stopped - a sharkctl connection may be left,
+  run sharkctl disconnect`.
 - **`locations` output.** Plain columns (Name, Country, City, Type, Load,
   Protocols) with two spaces between them. `Load` is right-aligned and
   there are no borders or trailing spaces. The header is bold only when
@@ -359,3 +363,12 @@ D-Bus plumbing, exact NetworkManager-openvpn key names.
 - **`--protocol openvpn`.** On `locations` it filters servers that support
   OpenVPN. On `fetch` it writes both UDP and TCP files. `connect` takes
   `openvpn-udp` or `openvpn-tcp`. The help text says so.
+- **Rename.** The tool is now `sharkctl`; `mako` clashed with the Sway
+  notification daemon. Env vars are `SHARKCTL_HOME`, `SHARKCTL_SECRETS_FILE`
+  and `SHARKCTL_DUMP_DIR`, dirs are `.../sharkctl`, connections are
+  `sharkctl-<short>-<proto>` and the WireGuard interface is `sharkctl-wg`.
+  Without `SHARKCTL_HOME`, the old `mako` dirs are moved with `rename` when
+  the new ones do not exist (never merged, a failed move only warns). Active
+  connection detection, `disconnect` and the pre-connect cleanup also accept
+  the legacy `mako-` prefix. The keyring item is new in v2, so it has no
+  migration.

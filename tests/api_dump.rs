@@ -6,15 +6,15 @@
 
 use std::os::unix::fs::PermissionsExt;
 
-use mako::api::Api;
 use mockito::Server;
 use serde_json::Value;
+use sharkctl::api::Api;
 
 #[test]
 fn dump_dir_records_bodies_as_0600() {
     let dir = tempfile::tempdir().unwrap();
     // SAFETY: first statement of the only test in this binary; no other threads exist yet
-    unsafe { std::env::set_var("MAKO_DUMP_DIR", dir.path()) };
+    unsafe { std::env::set_var("SHARKCTL_DUMP_DIR", dir.path()) };
     let mut server = Server::new();
     server
         .mock("GET", "/v1/account/users/me")

@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use mako::{
+use mockito::{Matcher, Server};
+use serde_json::json;
+use sharkctl::{
     api::{
         Api, ApiError,
         auth::{LoginCode, LoginOutcome, expiry_deadline, poll_until},
@@ -12,8 +14,6 @@ use mako::{
     store::{Config, Paths, ServiceCredentials, Session, Tokens, WgKey},
     time::parse_rfc3339,
 };
-use mockito::{Matcher, Server};
-use serde_json::json;
 
 const LOGIN_423: &str = include_str!("fixtures/login_423.json");
 const USERS_ME: &str = include_str!("fixtures/users_me.json");
@@ -331,7 +331,7 @@ fn wipe_login_keeps_wg_key() {
 
 #[test]
 fn whoami_output() {
-    let me: mako::api::account::Me = serde_json::from_str(USERS_ME).unwrap();
+    let me: sharkctl::api::account::Me = serde_json::from_str(USERS_ME).unwrap();
     let mut s = Session {
         service_credentials: me.service_credentials.clone(),
         wg_key: Some(WgKey {
@@ -349,7 +349,7 @@ fn whoami_output() {
     );
     s.service_credentials = None;
     s.wg_key = None;
-    let bare = mako::api::account::Me::default();
+    let bare = sharkctl::api::account::Me::default();
     assert_eq!(
         render_whoami(&bare, &s),
         "email: unknown\nservice credentials: no\nwireguard key: none\n"
@@ -444,7 +444,7 @@ fn code_login_times_out() {
     let deadline = Instant::now() + Duration::from_millis(20);
     let err = poll_until(&mut api, &login_code(), Duration::from_millis(1), deadline).unwrap_err();
     assert!(err.to_string().contains("expired"), "{err}");
-    assert!(err.to_string().contains("mako login --code"), "{err}");
+    assert!(err.to_string().contains("sharkctl login --code"), "{err}");
 }
 
 #[test]

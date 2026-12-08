@@ -27,16 +27,27 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// The standard dirs, and with them the move of any dirs of the tool's former name,
+    /// `mako`. `SHARKCTL_HOME` selects exact dirs, so nothing is moved then.
     pub fn discover() -> Result<Paths> {
-        if let Some(root) = std::env::var_os("MAKO_HOME").filter(|v| !v.is_empty()) {
+        if let Some(root) = std::env::var_os("SHARKCTL_HOME").filter(|v| !v.is_empty()) {
             return Ok(Paths::under(Path::new(&root)));
         }
-        let dirs = directories::ProjectDirs::from("", "", "mako")
-            .ok_or_else(|| anyhow!("cannot determine home directory - set MAKO_HOME"))?;
+        let paths = Paths::standard("sharkctl")?;
+        if let Err(e) = migrate_legacy_dirs(&Paths::standard("mako")?, &paths) {
+            eprintln!("warning: cannot check for dirs of the old name: {e:#}");
+        }
+        Ok(paths)
+    }
+
+    /// The XDG dirs (and `~/.cert`) of an app called `name`.
+    fn standard(name: &str) -> Result<Paths> {
+        let dirs = directories::ProjectDirs::from("", "", name)
+            .ok_or_else(|| anyhow!("cannot determine home directory - set SHARKCTL_HOME"))?;
         let home = directories::BaseDirs::new()
-            .ok_or_else(|| anyhow!("cannot determine home directory - set MAKO_HOME"))?;
+            .ok_or_else(|| anyhow!("cannot determine home directory - set SHARKCTL_HOME"))?;
         Ok(Paths {
-            cert: home.home_dir().join(".cert").join("mako"),
+            cert: home.home_dir().join(".cert").join(name),
             config: dirs.config_dir().to_path_buf(),
             state: dirs
                 .state_dir()
@@ -72,6 +83,43 @@ impl Paths {
     pub fn configs_dir(&self) -> PathBuf {
         self.data.join("configs")
     }
+}
+
+/// Moves each dir of `old` that has no counterpart in `new` to its new place, and returns the
+/// old paths that moved. Never merges or overwrites. A failed rename (another filesystem,
+/// permissions) is a warning, so a command can go on with the new, empty dir.
+pub fn migrate_legacy_dirs(old: &Paths, new: &Paths) -> Result<Vec<PathBuf>> {
+    let pairs = [
+        (&old.config, &new.config),
+        (&old.state, &new.state),
+        (&old.cache, &new.cache),
+        (&old.data, &new.data),
+        (&old.cert, &new.cert),
+    ];
+    let mut moved = Vec::new();
+    for (from, to) in pairs {
+        let wanted = from
+            .try_exists()
+            .with_context(|| format!("cannot check {}", from.display()))?
+            && !to
+                .try_exists()
+                .with_context(|| format!("cannot check {}", to.display()))?;
+        if !wanted {
+            continue;
+        }
+        match fs::rename(from, to) {
+            Ok(()) => {
+                eprintln!("moved {} to {}", from.display(), to.display());
+                moved.push(from.clone());
+            }
+            Err(e) => eprintln!(
+                "warning: cannot move {} to {}: {e}",
+                from.display(),
+                to.display()
+            ),
+        }
+    }
+    Ok(moved)
 }
 
 pub(crate) const REDACTED: &str = "<redacted>";
@@ -278,7 +326,7 @@ pub enum SecretNeed {
 }
 
 const UNSAVED_WARNING: &str =
-    "not saving login changes until secrets are moved to the keyring - run mako whoami";
+    "not saving login changes until secrets are moved to the keyring - run sharkctl whoami";
 
 /// The v1 `session.json` held the secrets under these keys.
 const V1_SECRET_KEYS: [&str; 3] = ["tokens", "wg_key", "service_credentials"];
@@ -344,7 +392,7 @@ impl Session {
         let file = read_session_file(paths)?;
         let public = file.session.public();
         let unlock = need == SecretNeed::Required && may_prompt;
-        let stored = match read_item(store, unlock) {
+        let stored = match read_item(paths, store, unlock) {
             Ok(stored) => stored,
             Err(_) if need == SecretNeed::Optional => {
                 return Ok((
@@ -421,15 +469,15 @@ impl Session {
     }
 }
 
-fn read_item(store: &dyn SecretStore, unlock: bool) -> Result<SessionSecrets> {
+fn read_item(paths: &Paths, store: &dyn SecretStore, unlock: bool) -> Result<SessionSecrets> {
     match store.get(unlock)? {
         None => Ok(SessionSecrets::default()),
         // never serde's message: it can quote the secret
-        Some(text) => serde_json::from_str(&text).map_err(|_| SecretError::Corrupt.into()),
+        Some(text) => serde_json::from_str(&text).map_err(|_| SecretError::corrupt(paths).into()),
     }
 }
 
-/// `session.json` as written by any mako version: the typed view plus every raw key, so
+/// `session.json` as written by any sharkctl version: the typed view plus every raw key, so
 /// writers can keep keys they do not own.
 struct SessionFile {
     map: Map<String, Value>,
@@ -538,6 +586,55 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = Paths::under(dir.path());
         (dir, p)
+    }
+
+    #[test]
+    fn migrate_moves_missing_dirs_only() {
+        let root = tempfile::tempdir().unwrap();
+        let old = Paths::under(&root.path().join("old"));
+        let new = Paths::under(&root.path().join("new"));
+        for dir in [&old.config, &old.state, &old.cache, &old.data, &old.cert] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("marker"), "old").unwrap();
+        }
+        fs::create_dir_all(&new.cache).unwrap();
+        fs::write(new.cache.join("marker"), "new").unwrap();
+
+        let moved = migrate_legacy_dirs(&old, &new).unwrap();
+
+        assert_eq!(
+            moved,
+            [&old.config, &old.state, &old.data, &old.cert].map(|p| p.clone())
+        );
+        for dir in [&new.config, &new.state, &new.data, &new.cert] {
+            assert_eq!(fs::read_to_string(dir.join("marker")).unwrap(), "old");
+        }
+        for dir in [&old.config, &old.state, &old.data, &old.cert] {
+            assert!(!dir.exists());
+        }
+        // the pre-existing new dir is untouched and the old one is not merged into it
+        assert_eq!(fs::read_to_string(new.cache.join("marker")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(old.cache.join("marker")).unwrap(), "old");
+        // nothing left to move the second time
+        assert!(migrate_legacy_dirs(&old, &new).unwrap().is_empty());
+    }
+
+    #[test]
+    fn migrate_warns_and_goes_on_when_rename_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let old = Paths::under(&root.path().join("old"));
+        let mut new = Paths::under(&root.path().join("new"));
+        fs::create_dir_all(&old.config).unwrap();
+        fs::create_dir_all(&old.state).unwrap();
+        fs::create_dir_all(root.path().join("new")).unwrap();
+        // the parent of the new config dir is missing, so only that rename fails
+        new.config = root.path().join("missing-parent").join("config");
+
+        let moved = migrate_legacy_dirs(&old, &new).unwrap();
+
+        assert_eq!(moved, vec![old.state.clone()]);
+        assert!(old.config.exists());
+        assert!(new.state.exists());
     }
 
     #[test]
@@ -700,7 +797,7 @@ mod session_tests {
     use crate::secrets::FileStore;
     use std::os::unix::fs::PermissionsExt;
 
-    const V1: &str = r#"{"tokens":{"token":"file-tok","renewToken":"file-renew"},"wg_key":{"private_key":"file-priv","public_key":"file-pub","expires_at":null},"service_credentials":null,"last_target":"de","connected_at":7,"connected_name":"mako-de-wg","extra":"keep-me"}"#;
+    const V1: &str = r#"{"tokens":{"token":"file-tok","renewToken":"file-renew"},"wg_key":{"private_key":"file-priv","public_key":"file-pub","expires_at":null},"service_credentials":null,"last_target":"de","connected_at":7,"connected_name":"sharkctl-de-wg","extra":"keep-me"}"#;
 
     struct Env {
         _dir: tempfile::TempDir,
@@ -772,7 +869,7 @@ mod session_tests {
             }),
             last_target: Some("de-fra".into()),
             connected_at: Some(42),
-            connected_name: Some("mako-de-fra-wg".into()),
+            connected_name: Some("sharkctl-de-fra-wg".into()),
         }
     }
 
@@ -1054,13 +1151,14 @@ mod session_tests {
         let err = e.load(SecretNeed::Required).unwrap_err();
         assert!(matches!(
             err.downcast_ref::<SecretError>(),
-            Some(SecretError::Corrupt)
+            Some(SecretError::Corrupt(_))
         ));
         let text = format!("{err} {err:#} {err:?}");
-        assert!(
-            text.contains("secret-tool clear application mako-vpn"),
-            "{text}"
+        let hint = format!(
+            "secret-tool clear application sharkctl state-dir {}",
+            e.paths.state.display()
         );
+        assert!(text.contains(&hint), "{text}");
         for leaked in ["sekrit", "line", "column", "expected", "nope"] {
             assert!(!text.contains(leaked), "{leaked} in {text}");
         }
@@ -1113,7 +1211,7 @@ mod session_tests {
             .unwrap();
         assert_eq!(
             String::from_utf8(warned).unwrap(),
-            "not saving login changes until secrets are moved to the keyring - run mako whoami\n"
+            "not saving login changes until secrets are moved to the keyring - run sharkctl whoami\n"
         );
         assert_eq!(e.item(), None);
         assert_eq!(e.file_text(), V1);

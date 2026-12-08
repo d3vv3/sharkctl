@@ -1140,32 +1140,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mako"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "clap",
- "clap_complete",
- "ctrlc",
- "directories",
- "getrandom 0.4.4",
- "libc",
- "mockito",
- "reqwest",
- "rpassword",
- "secret-service",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "toml",
- "x25519-dalek",
- "zbus",
- "zip",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1982,6 +1956,32 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "sharkctl"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "clap_complete",
+ "ctrlc",
+ "directories",
+ "getrandom 0.4.4",
+ "libc",
+ "mockito",
+ "reqwest",
+ "rpassword",
+ "secret-service",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "x25519-dalek",
+ "zbus",
+ "zip",
 ]
 
 [[package]]

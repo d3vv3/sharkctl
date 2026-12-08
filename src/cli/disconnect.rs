@@ -52,7 +52,7 @@ mod tests {
         }
     }
 
-    const FILE: &str = r#"{"tokens":{"token":"t","renewToken":"r"},"last_target":"de","connected_at":5,"connected_name":"mako-de-fra-wg"}"#;
+    const FILE: &str = r#"{"tokens":{"token":"t","renewToken":"r"},"last_target":"de","connected_at":5,"connected_name":"sharkctl-de-fra-wg"}"#;
 
     fn paths() -> (tempfile::TempDir, Paths) {
         let dir = tempfile::tempdir().unwrap();

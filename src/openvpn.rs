@@ -135,7 +135,7 @@ pub fn profile(
         ("udp", UDP_PORT)
     };
     OvpnProfile {
-        name: format!("mako-{}-{suffix}", short_name(c)),
+        name: format!("sharkctl-{}-{suffix}", short_name(c)),
         remote: format!("{}:{port}", c.connection_name),
         tcp,
         username: creds.username.clone(),
@@ -308,7 +308,7 @@ mod tests {
         let ta = Path::new("/c/ta.key");
         let c = cluster("de-fra", "generic");
         let udp = profile(&c, false, &creds(), ca, ta, false);
-        assert_eq!(udp.name, "mako-de-fra-udp");
+        assert_eq!(udp.name, "sharkctl-de-fra-udp");
         assert_eq!(udp.remote, "de-fra.prod.surfshark.com:1194");
         assert!(!udp.tcp);
         assert_eq!(
@@ -318,7 +318,7 @@ mod tests {
         assert_eq!((udp.ca_path.as_path(), udp.ta_path.as_path()), (ca, ta));
         assert_eq!(udp.dns, None);
         let tcp = profile(&c, true, &creds(), ca, ta, false);
-        assert_eq!(tcp.name, "mako-de-fra-tcp");
+        assert_eq!(tcp.name, "sharkctl-de-fra-tcp");
         assert_eq!(tcp.remote, "de-fra.prod.surfshark.com:1443");
         assert!(tcp.tcp);
     }
@@ -334,7 +334,7 @@ mod tests {
             Path::new("/c/ta.key"),
             false,
         );
-        assert_eq!(p.name, "mako-de-fra-st001-udp");
+        assert_eq!(p.name, "sharkctl-de-fra-st001-udp");
         assert_eq!(p.remote, "de-fra-st001.prod.surfshark.com:1194");
     }
 

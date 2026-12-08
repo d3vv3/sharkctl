@@ -4,5 +4,10 @@ use clap_complete::Shell;
 use super::Cli;
 
 pub fn run(shell: Shell) {
-    clap_complete::generate(shell, &mut Cli::command(), "mako", &mut std::io::stdout());
+    clap_complete::generate(
+        shell,
+        &mut Cli::command(),
+        "sharkctl",
+        &mut std::io::stdout(),
+    );
 }

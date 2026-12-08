@@ -32,10 +32,19 @@ fn help_lists_all_commands() {
 }
 
 #[test]
+fn help_mentions_sharkctl() {
+    let home = tempfile::tempdir().unwrap();
+    let out = bin(home.path()).arg("--help").output().unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("Usage: sharkctl"), "{stdout}");
+    assert!(!stdout.contains("mako"), "{stdout}");
+}
+
+#[test]
 fn openvpn_value_help_explains_udp_tcp() {
     use clap::CommandFactory;
 
-    let cmd = mako::cli::Cli::command();
+    let cmd = sharkctl::cli::Cli::command();
     for name in ["locations", "fetch"] {
         let sub = cmd.find_subcommand(name).unwrap();
         let arg = sub
@@ -59,14 +68,14 @@ fn secrets_file(home: &std::path::Path) -> std::path::PathBuf {
 }
 
 fn bin(home: &std::path::Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_mako"));
-    cmd.env("MAKO_HOME", home)
-        .env("MAKO_SECRETS_FILE", secrets_file(home))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_sharkctl"));
+    cmd.env("SHARKCTL_HOME", home)
+        .env("SHARKCTL_SECRETS_FILE", secrets_file(home))
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
     cmd
 }
 
-fn mako(home: &std::path::Path, args: &[&str]) -> std::process::Output {
+fn ctl(home: &std::path::Path, args: &[&str]) -> std::process::Output {
     bin(home).args(args).output().unwrap()
 }
 
@@ -74,11 +83,14 @@ fn mako(home: &std::path::Path, args: &[&str]) -> std::process::Output {
 fn failing_command_prints_error_and_exits_1() {
     let home = tempfile::tempdir().unwrap();
 
-    let out = mako(home.path(), &["config", "set", "nope", "1"]);
+    let out = ctl(home.path(), &["config", "set", "nope", "1"]);
 
     assert_eq!(out.status.code(), Some(1));
     let err = stderr(&out);
-    assert!(err.starts_with("mako: unknown config key 'nope'"), "{err}");
+    assert!(
+        err.starts_with("sharkctl: unknown config key 'nope'"),
+        "{err}"
+    );
     assert_eq!(err.lines().count(), 1, "{err}");
     assert!(out.stdout.is_empty());
 }
@@ -87,14 +99,14 @@ fn failing_command_prints_error_and_exits_1() {
 fn config_set_then_get() {
     let home = tempfile::tempdir().unwrap();
 
-    let out = mako(home.path(), &["config", "set", "mtu", "1280"]);
+    let out = ctl(home.path(), &["config", "set", "mtu", "1280"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(out.stdout.is_empty());
 
-    let out = mako(home.path(), &["config", "get", "mtu"]);
+    let out = ctl(home.path(), &["config", "get", "mtu"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "1280\n");
-    let out = mako(home.path(), &["config", "get", "default-protocol"]);
+    let out = ctl(home.path(), &["config", "get", "default-protocol"]);
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "wireguard\n",
@@ -107,7 +119,7 @@ fn config_set_then_get() {
 fn config_set_unknown_key_fails() {
     let home = tempfile::tempdir().unwrap();
 
-    let out = mako(home.path(), &["config", "set", "nope", "1"]);
+    let out = ctl(home.path(), &["config", "set", "nope", "1"]);
 
     assert_eq!(out.status.code(), Some(1));
     for key in [
@@ -125,11 +137,11 @@ fn config_set_unknown_key_fails() {
 fn completions_zsh_outputs_script() {
     let home = tempfile::tempdir().unwrap();
     for (shell, marker) in [
-        ("zsh", "#compdef mako"),
-        ("bash", "_mako()"),
-        ("fish", "complete -c mako"),
+        ("zsh", "#compdef sharkctl"),
+        ("bash", "_sharkctl()"),
+        ("fish", "complete -c sharkctl"),
     ] {
-        let out = mako(home.path(), &["completions", shell]);
+        let out = ctl(home.path(), &["completions", shell]);
         assert!(out.status.success(), "{}", stderr(&out));
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains(marker), "{shell}: {text}");
@@ -137,22 +149,87 @@ fn completions_zsh_outputs_script() {
 }
 
 #[test]
-fn empty_mako_home_is_treated_as_unset() {
+fn empty_sharkctl_home_is_treated_as_unset() {
     let cwd = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
 
-    let out = bin(home.path())
+    let out = bin_in_fake_home(home.path())
         .args(["config", "set", "mtu", "1280"])
-        .env("MAKO_HOME", "")
-        .env("HOME", home.path())
-        .env_remove("XDG_CONFIG_HOME")
+        .env("SHARKCTL_HOME", "")
         .current_dir(cwd.path())
         .output()
         .unwrap();
 
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
-    assert!(home.path().join(".config/mako/config.toml").exists());
+    assert!(home.path().join(".config/sharkctl/config.toml").exists());
+}
+
+/// A binary run that discovers its dirs from a throwaway HOME, never from the real one.
+fn bin_in_fake_home(home: &std::path::Path) -> Command {
+    let mut cmd = bin(home);
+    cmd.env_remove("SHARKCTL_HOME").env("HOME", home);
+    for var in [
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
+#[test]
+fn legacy_dirs_move_once_and_not_with_sharkctl_home() {
+    let home = tempfile::tempdir().unwrap();
+    let old_config = home.path().join(".config/mako");
+    let old_cert = home.path().join(".cert/mako");
+    for dir in [&old_config, &old_cert] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("marker"), "old").unwrap();
+    }
+
+    // SHARKCTL_HOME means "use exactly these dirs": nothing is moved
+    let out = bin_in_fake_home(home.path())
+        .env("SHARKCTL_HOME", home.path().join("root"))
+        .args(["config", "get", "mtu"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("moved"), "{}", stderr(&out));
+    assert!(old_config.join("marker").exists());
+
+    let out = bin_in_fake_home(home.path())
+        .args(["config", "get", "mtu"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert_eq!(err.lines().count(), 2, "{err}");
+    assert!(
+        err.contains(&format!(
+            "moved {} to {}",
+            old_config.display(),
+            home.path().join(".config/sharkctl").display()
+        )),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.path().join(".config/sharkctl/marker")).unwrap(),
+        "old"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.path().join(".cert/sharkctl/marker")).unwrap(),
+        "old"
+    );
+    assert!(!old_config.exists() && !old_cert.exists());
+
+    let out = bin_in_fake_home(home.path())
+        .args(["config", "get", "mtu"])
+        .output()
+        .unwrap();
+    assert_eq!(stderr(&out), "");
 }
 
 const SESSION_KEY: &str = "pub=";
@@ -174,7 +251,7 @@ fn key_show_prints_public_key_and_never_the_private_key() {
     let home = fetch_home(&server);
     login(home.path());
 
-    let out = mako(home.path(), &["key", "show"]);
+    let out = ctl(home.path(), &["key", "show"]);
 
     assert!(out.status.success(), "{}", stderr(&out));
     let text = String::from_utf8_lossy(&out.stdout);
@@ -188,7 +265,7 @@ fn key_show_prints_public_key_and_never_the_private_key() {
 fn key_show_without_key_explains() {
     let home = tempfile::tempdir().unwrap();
 
-    let out = mako(home.path(), &["key", "show"]);
+    let out = ctl(home.path(), &["key", "show"]);
 
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(
@@ -218,7 +295,7 @@ fn read_only_command_leaves_session_and_secrets_untouched() {
     };
     let before = snapshot();
 
-    let out = mako(home.path(), &["key", "show"]);
+    let out = ctl(home.path(), &["key", "show"]);
 
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(before, snapshot());
@@ -228,7 +305,7 @@ fn read_only_command_leaves_session_and_secrets_untouched() {
 fn read_only_command_without_login_creates_no_session_file() {
     let home = tempfile::tempdir().unwrap();
 
-    let out = mako(home.path(), &["key", "show"]);
+    let out = ctl(home.path(), &["key", "show"]);
 
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(!home.path().join("state/session.json").exists());
@@ -251,7 +328,7 @@ fn key_rotate_replaces_the_key() {
     let home = fetch_home(&server);
     login(home.path());
 
-    let out = mako(home.path(), &["key", "rotate"]);
+    let out = ctl(home.path(), &["key", "rotate"]);
 
     assert!(out.status.success(), "{}", stderr(&out));
     register.assert();
@@ -281,15 +358,15 @@ fn key_rotate_warns_when_fetched_wireguard_configs_exist() {
         .create();
     let home = fetch_home(&server);
     login(home.path());
-    let hint = "wireguard configs from mako fetch use the old key - run mako fetch again";
+    let hint = "wireguard configs from sharkctl fetch use the old key - run sharkctl fetch again";
 
-    let out = mako(home.path(), &["key", "rotate"]);
+    let out = ctl(home.path(), &["key", "rotate"]);
     assert!(!String::from_utf8_lossy(&out.stdout).contains(hint));
 
     let wg = home.path().join("data/configs/wireguard");
     std::fs::create_dir_all(&wg).unwrap();
     std::fs::write(wg.join("de-fra.conf"), "x").unwrap();
-    let out = mako(home.path(), &["key", "rotate"]);
+    let out = ctl(home.path(), &["key", "rotate"]);
 
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(String::from_utf8_lossy(&out.stdout).contains(hint));
@@ -306,7 +383,7 @@ fn key_rotate_failed_register_keeps_old_key() {
     let home = fetch_home(&server);
     login(home.path());
 
-    let out = mako(home.path(), &["key", "rotate"]);
+    let out = ctl(home.path(), &["key", "rotate"]);
 
     assert_eq!(out.status.code(), Some(1));
     let key = &secrets_json(home.path())["wg_key"];
@@ -318,7 +395,7 @@ fn key_rotate_failed_register_keeps_old_key() {
 fn key_rotate_without_login_fails() {
     let home = tempfile::tempdir().unwrap();
 
-    let out = mako(home.path(), &["key", "rotate"]);
+    let out = ctl(home.path(), &["key", "rotate"]);
 
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("not logged in"), "{}", stderr(&out));
@@ -326,7 +403,7 @@ fn key_rotate_without_login_fails() {
 
 const CLUSTERS: &str = include_str!("fixtures/clusters.json");
 
-/// Runs `mako locations <args>` against a mock API serving the fixture; no login exists.
+/// Runs `sharkctl locations <args>` against a mock API serving the fixture; no login exists.
 fn locations(args: &[&str]) -> std::process::Output {
     let home = tempfile::tempdir().unwrap();
     let mut server = mockito::Server::new();
@@ -412,7 +489,7 @@ fn locations_protocol_openvpn_keeps_obfuscated() {
 const CA: &str = "-----BEGIN CERTIFICATE-----\nMIIFCA\n-----END CERTIFICATE-----\n";
 const TA: &str = "#\n# 2048 bit OpenVPN static key\n#\n-----BEGIN OpenVPN Static key V1-----\nabcdef\n-----END OpenVPN Static key V1-----\n";
 
-/// A `MAKO_HOME` whose config points at `server` and whose OpenVPN cert files are pre-seeded.
+/// A `SHARKCTL_HOME` whose config points at `server` and whose OpenVPN cert files are pre-seeded.
 fn fetch_home(server: &mockito::ServerGuard) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config");
@@ -534,7 +611,9 @@ fn fetch_all_without_login_skips_wireguard() {
     let out = fetch(home.path(), &[]);
 
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stderr(&out).contains("skipped wireguard configs - not logged in - run mako login"));
+    assert!(
+        stderr(&out).contains("skipped wireguard configs - not logged in - run sharkctl login")
+    );
     assert_eq!(
         count(&home.path().join("data/configs/openvpn"), "ovpn") % 2,
         0
@@ -552,7 +631,7 @@ fn fetch_wireguard_without_login_fails() {
 
     assert!(!out.status.success());
     assert!(
-        stderr(&out).contains("not logged in - run mako login"),
+        stderr(&out).contains("not logged in - run sharkctl login"),
         "{}",
         stderr(&out)
     );
@@ -615,7 +694,7 @@ fn login(home: &std::path::Path) {
 fn fetch_skips_unsafe_server_names() {
     // no dots in the path, so `short_name` keeps all of it
     let outside = tempfile::Builder::new()
-        .prefix("mako-outside-")
+        .prefix("sharkctl-outside-")
         .tempdir()
         .unwrap();
     let evil = format!("{}/evil.y", outside.path().display());
@@ -732,7 +811,7 @@ fn closed_pipe_exits_quietly() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    // close the read end before mako has written anything
+    // close the read end before sharkctl has written anything
     drop(child.stdout.take());
     let out = child.wait_with_output().unwrap();
 
@@ -755,7 +834,7 @@ fn renew_rejected_persists_cleared_tokens_e2e() {
     let home = fetch_home(&server);
     login(home.path());
 
-    let out = mako(home.path(), &["whoami"]);
+    let out = ctl(home.path(), &["whoami"]);
 
     assert_eq!(out.status.code(), Some(1));
     let secrets = secrets_json(home.path());
@@ -780,7 +859,7 @@ fn status_without_keyring_skips_ip_check() {
 
     let out = bin(home.path())
         .arg("status")
-        .env("MAKO_SECRETS_FILE", &broken)
+        .env("SHARKCTL_SECRETS_FILE", &broken)
         .output()
         .unwrap();
 
@@ -809,7 +888,7 @@ fn key_show_migrates_v1_session_file() {
     )
     .unwrap();
 
-    let out = mako(home.path(), &["key", "show"]);
+    let out = ctl(home.path(), &["key", "show"]);
 
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(
@@ -844,13 +923,13 @@ fn status_before_migration_never_renews_or_changes_files() {
     );
     std::fs::write(state.join("session.json"), &v1).unwrap();
 
-    let out = mako(home.path(), &["status"]);
+    let out = ctl(home.path(), &["status"]);
 
     assert!(out.status.success(), "{}", stderr(&out));
     let err = stderr(&out);
     assert!(
         err.contains(
-            "secrets not moved to the keyring yet - run mako whoami once; skipping IP check"
+            "secrets not moved to the keyring yet - run sharkctl whoami once; skipping IP check"
         ),
         "{err}"
     );

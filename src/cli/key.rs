@@ -27,7 +27,9 @@ pub fn rotate(ctx: &mut Ctx) -> anyhow::Result<()> {
     let key = register_new_key(&mut ctx.api, &mut ctx.session)?;
     println!("new public key: {}", key.public_key);
     if has_fetched_wireguard_configs(&ctx.paths) {
-        println!("wireguard configs from mako fetch use the old key - run mako fetch again");
+        println!(
+            "wireguard configs from sharkctl fetch use the old key - run sharkctl fetch again"
+        );
     }
     if wireguard_active() {
         println!("reconnect to use the new key");

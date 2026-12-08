@@ -28,7 +28,7 @@ pub use whoami::render_whoami;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "mako",
+    name = "sharkctl",
     version,
     about = "Surfshark VPN client for NetworkManager"
 )]
@@ -83,7 +83,7 @@ pub enum Command {
         #[arg(long)]
         cleanweb: bool,
     },
-    /// Disconnect the active mako connection
+    /// Disconnect the active sharkctl connection
     Disconnect,
     /// Show the connection status
     Status {
@@ -184,7 +184,10 @@ impl Ctx {
     pub fn load(need: Option<SecretNeed>) -> anyhow::Result<Ctx> {
         let paths = Paths::discover()?;
         let config = Config::load(&paths)?;
-        let store = open_store(&paths, std::env::var("MAKO_SECRETS_FILE").ok().as_deref())?;
+        let store = open_store(
+            &paths,
+            std::env::var("SHARKCTL_SECRETS_FILE").ok().as_deref(),
+        )?;
         let (session, secrets_loaded) = match need {
             Some(need) => {
                 let wayland = std::env::var("WAYLAND_DISPLAY").ok();
@@ -280,7 +283,7 @@ mod tests {
     use super::*;
 
     fn need(args: &[&str]) -> Option<SecretNeed> {
-        let cli = Cli::try_parse_from(std::iter::once("mako").chain(args.iter().copied()));
+        let cli = Cli::try_parse_from(std::iter::once("sharkctl").chain(args.iter().copied()));
         need_for(&cli.unwrap().command)
     }
 

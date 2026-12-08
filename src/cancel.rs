@@ -1,4 +1,4 @@
-//! Ctrl-C handling for `mako connect`.
+//! Ctrl-C handling for `sharkctl connect`.
 //!
 //! The handler runs on ctrlc's own thread and never touches D-Bus. While armed, the first
 //! Ctrl-C only sets a flag that the connect code polls, so it can deactivate what it made.
@@ -36,7 +36,7 @@ fn handle_signal() {
             eprintln!("cancelling...");
         }
         SignalAction::ExitStopped => {
-            eprintln!("stopped - a mako connection may be left, run mako disconnect");
+            eprintln!("stopped - a sharkctl connection may be left, run sharkctl disconnect");
             std::process::exit(EXIT_SIGINT);
         }
     }

@@ -46,7 +46,7 @@ pub fn pick_target(arg: Option<&str>, s: &Session, cfg: &Config) -> Result<Strin
         .or(cfg.home_country.as_deref())
         .map(str::to_string)
         .ok_or_else(|| {
-            anyhow::anyhow!("no target - run mako connect <location> (see mako locations)")
+            anyhow::anyhow!("no target - run sharkctl connect <location> (see sharkctl locations)")
         })
 }
 
@@ -108,7 +108,7 @@ pub fn connect_with(
         {
             ctx.session.service_credentials = None;
             bail!(
-                "OpenVPN login failed - cached credentials cleared, run mako connect again (if it still fails, press \"Generate credentials\" on my.surfshark.com)"
+                "OpenVPN login failed - cached credentials cleared, run sharkctl connect again (if it still fails, press \"Generate credentials\" on my.surfshark.com)"
             );
         }
         return Err(e);
@@ -245,7 +245,7 @@ mod tests {
         let err = pick_target(None, &Session::default(), &Config::default()).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "no target - run mako connect <location> (see mako locations)"
+            "no target - run sharkctl connect <location> (see sharkctl locations)"
         );
     }
 
@@ -262,12 +262,12 @@ mod tests {
         assert_eq!(ctx.session.last_target.as_deref(), Some("de"));
         assert_eq!(
             ctx.session.connected_name.as_deref(),
-            Some("mako-de-fra-wg")
+            Some("sharkctl-de-fra-wg")
         );
         assert!(now_secs().abs_diff(ctx.session.connected_at.unwrap()) < 5);
         let sent = backend.connected.borrow();
         assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].name(), "mako-de-fra-wg");
+        assert_eq!(sent[0].name(), "sharkctl-de-fra-wg");
         // the registered key is kept in the session for saving
         assert_eq!(ctx.session.wg_key.as_ref().unwrap().public_key, "pub=");
     }
@@ -279,7 +279,7 @@ mod tests {
         let before = Session {
             last_target: Some("us".into()),
             connected_at: Some(5),
-            connected_name: Some("mako-us-nyc-wg".into()),
+            connected_name: Some("sharkctl-us-nyc-wg".into()),
             ..Session::default()
         };
         let (_dir, mut ctx) = ctx(&mut server, before);
@@ -293,7 +293,7 @@ mod tests {
         assert_eq!(ctx.session.connected_at, Some(5));
         assert_eq!(
             ctx.session.connected_name.as_deref(),
-            Some("mako-us-nyc-wg")
+            Some("sharkctl-us-nyc-wg")
         );
     }
 
@@ -310,7 +310,7 @@ mod tests {
 
         wg(&mut ctx, &backend, None).unwrap();
 
-        assert_eq!(backend.connected.borrow()[0].name(), "mako-de-fra-wg");
+        assert_eq!(backend.connected.borrow()[0].name(), "sharkctl-de-fra-wg");
         assert_eq!(ctx.session.last_target.as_deref(), Some("de"));
     }
 
@@ -328,7 +328,7 @@ mod tests {
         wg(&mut ctx, &backend, Some("us")).unwrap();
 
         fresh.assert();
-        assert_eq!(backend.connected.borrow()[0].name(), "mako-us-nyc-wg");
+        assert_eq!(backend.connected.borrow()[0].name(), "sharkctl-us-nyc-wg");
     }
 
     #[test]
@@ -400,7 +400,7 @@ mod tests {
         .unwrap();
 
         let p = ovpn_profile(&backend);
-        assert_eq!(p.name, "mako-de-fra-tcp");
+        assert_eq!(p.name, "sharkctl-de-fra-tcp");
         assert_eq!(p.remote, "de-fra.prod.surfshark.com:1443");
         assert!(p.tcp);
         assert_eq!(p.dns, None);
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(ctx.session.last_target.as_deref(), Some("de"));
         assert_eq!(
             ctx.session.connected_name.as_deref(),
-            Some("mako-de-fra-tcp")
+            Some("sharkctl-de-fra-tcp")
         );
         assert!(now_secs().abs_diff(ctx.session.connected_at.unwrap()) < 5);
     }

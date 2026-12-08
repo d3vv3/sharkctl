@@ -25,9 +25,9 @@ where
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
-    #[error("not logged in - run mako login")]
+    #[error("not logged in - run sharkctl login")]
     NotLoggedIn,
-    #[error("session expired - run mako login")]
+    #[error("session expired - run sharkctl login")]
     SessionExpired,
     #[error("server returned HTTP {status}: {}", one_line(body))]
     Http { status: u16, body: String },
@@ -198,9 +198,9 @@ mod dump {
 
     use reqwest::Method;
 
-    /// Best-effort fixture recording into `$MAKO_DUMP_DIR`, files 0600.
+    /// Best-effort fixture recording into `$SHARKCTL_DUMP_DIR`, files 0600.
     pub fn record(method: &Method, path: &str, status: u16, body: &str) {
-        let Some(dir) = std::env::var_os("MAKO_DUMP_DIR") else {
+        let Some(dir) = std::env::var_os("SHARKCTL_DUMP_DIR") else {
             return;
         };
         let name = format!("{method}_{}_{status}.json", path.replace('/', "_"));

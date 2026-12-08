@@ -20,8 +20,10 @@ use crate::cancel;
 
 pub type Settings = HashMap<String, HashMap<String, OwnedVariant>>;
 
-const NAME_PREFIX: &str = "mako-";
-const WG_INTERFACE: &str = "mako-wg";
+const NAME_PREFIX: &str = "sharkctl-";
+/// Connections made by v1, when the tool was called mako, are still ours to stop.
+const LEGACY_NAME_PREFIX: &str = "mako-";
+const WG_INTERFACE: &str = "sharkctl-wg";
 pub const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(30);
 const DEACTIVATION_WAIT: Duration = Duration::from_secs(5);
 const DEACTIVATION_POLL: Duration = Duration::from_millis(100);
@@ -84,7 +86,7 @@ pub enum ConnectError {
 
 fn disconnect_hint(left_active: bool) -> &'static str {
     if left_active {
-        " - run mako disconnect"
+        " - run sharkctl disconnect"
     } else {
         ""
     }
@@ -358,8 +360,13 @@ async fn active_proxy(
         .await
 }
 
-/// Active connections whose id starts with `mako-`. Entries that vanish mid-listing are skipped.
-async fn mako_active(
+/// Whether a connection id was made by this tool: the current prefix or the legacy one.
+pub fn is_ours(id: &str) -> bool {
+    id.starts_with(NAME_PREFIX) || id.starts_with(LEGACY_NAME_PREFIX)
+}
+
+/// Active connections that are ours. Entries that vanish mid-listing are skipped.
+async fn active_ours(
     conn: &Connection,
 ) -> zbus::Result<Vec<(OwnedObjectPath, ActiveConnectionProxy<'static>)>> {
     let mut found = Vec::new();
@@ -367,7 +374,7 @@ async fn mako_active(
         let Ok(proxy) = active_proxy(conn, path.clone()).await else {
             continue;
         };
-        if proxy.id().await.is_ok_and(|id| id.starts_with(NAME_PREFIX)) {
+        if proxy.id().await.is_ok_and(|id| is_ours(&id)) {
             found.push((path, proxy));
         }
     }
@@ -378,10 +385,10 @@ async fn deactivate(conn: &Connection, path: &OwnedObjectPath) -> zbus::Result<(
     nm_proxy(conn).await?.deactivate_connection(path).await
 }
 
-/// Tries every mako connection, so one failure does not leave the others up.
+/// Tries every sharkctl connection, so one failure does not leave the others up.
 /// Returns how many were really deactivated.
-async fn deactivate_all_mako(conn: &Connection) -> zbus::Result<usize> {
-    let found = mako_active(conn).await?;
+async fn deactivate_all(conn: &Connection) -> zbus::Result<usize> {
+    let found = active_ours(conn).await?;
     let mut results = Vec::new();
     for (path, _) in &found {
         results.push(deactivate(conn, path).await);
@@ -450,8 +457,8 @@ async fn add_and_activate(conn: &Connection, settings: Settings) -> zbus::Result
     Ok(active)
 }
 
-async fn first_mako(conn: &Connection) -> zbus::Result<Option<ActiveInfo>> {
-    let Some((_, proxy)) = mako_active(conn).await?.into_iter().next() else {
+async fn first_active(conn: &Connection) -> zbus::Result<Option<ActiveInfo>> {
+    let Some((_, proxy)) = active_ours(conn).await?.into_iter().next() else {
         return Ok(None);
     };
     Ok(Some(ActiveInfo {
@@ -536,15 +543,15 @@ impl Backend for NmBackend {
         let settings = nm_settings(p)?;
         let _armed = cancel::arm();
         let cancelled = ConnectError::Cancelled { left_active: false };
-        let stopped = block_on(deactivate_all_mako(&self.conn))
-            .context("cannot deactivate the current mako connection")?;
+        let stopped = block_on(deactivate_all(&self.conn))
+            .context("cannot deactivate the current sharkctl connection")?;
         if stopped > 0 {
-            // the old connection still holds the shared `mako-wg` interface until it is gone;
+            // the old connection still holds the shared `sharkctl-wg` interface until it is gone;
             // on timeout carry on and let NetworkManager report any real conflict
             wait_until(
                 DEACTIVATION_WAIT,
                 DEACTIVATION_POLL,
-                || block_on(mako_active(&self.conn)).map_or(true, |left| left.is_empty()),
+                || block_on(active_ours(&self.conn)).map_or(true, |left| left.is_empty()),
                 &cancel::cancelled,
             );
         }
@@ -570,19 +577,19 @@ impl Backend for NmBackend {
         })
         .map_err(|e| match e {
             ConnectError::Cancelled { .. } => e.into(),
-            _ if left_active => anyhow!("{e} - run mako disconnect"),
+            _ if left_active => anyhow!("{e} - run sharkctl disconnect"),
             _ => e.into(),
         })
     }
 
     fn disconnect(&self) -> anyhow::Result<bool> {
-        let stopped = block_on(deactivate_all_mako(&self.conn))
-            .context("cannot deactivate the mako connection")?;
+        let stopped = block_on(deactivate_all(&self.conn))
+            .context("cannot deactivate the sharkctl connection")?;
         Ok(stopped > 0)
     }
 
     fn active(&self) -> anyhow::Result<Option<ActiveInfo>> {
-        block_on(first_mako(&self.conn)).context("cannot read active connections")
+        block_on(first_active(&self.conn)).context("cannot read active connections")
     }
 }
 
@@ -593,9 +600,18 @@ mod tests {
     use std::sync::mpsc;
     use zbus::fdo;
 
+    #[test]
+    fn is_ours_matches_new_and_legacy_prefix() {
+        assert!(is_ours("sharkctl-de-fra-wg"));
+        assert!(is_ours("mako-de-fra-udp"));
+        assert!(!is_ours("sharkctl"));
+        assert!(!is_ours("Wired connection 1"));
+        assert!(!is_ours("my-mako-vpn"));
+    }
+
     fn wg() -> WgProfile {
         WgProfile {
-            name: "mako-de-fra-wg".into(),
+            name: "sharkctl-de-fra-wg".into(),
             private_key: "privkey=".into(),
             peer_public_key: "serverpub=".into(),
             endpoint: "de-fra.prod.surfshark.com:51820".into(),
@@ -635,7 +651,7 @@ mod tests {
         );
         assert_eq!(
             <&str>::try_from(get(&s, "connection", "interface-name")).unwrap(),
-            "mako-wg"
+            "sharkctl-wg"
         );
         assert_eq!(
             <&str>::try_from(get(&s, "connection", "type")).unwrap(),
@@ -643,7 +659,7 @@ mod tests {
         );
         assert_eq!(
             <&str>::try_from(get(&s, "connection", "id")).unwrap(),
-            "mako-de-fra-wg"
+            "sharkctl-de-fra-wg"
         );
     }
 
@@ -771,13 +787,13 @@ mod tests {
 
     fn ovpn() -> OvpnProfile {
         OvpnProfile {
-            name: "mako-de-fra-udp".into(),
+            name: "sharkctl-de-fra-udp".into(),
             remote: "de-fra.prod.surfshark.com:1194".into(),
             tcp: false,
             username: "svc-user".into(),
             password: "svc-secret".into(),
-            ca_path: "/home/u/.cert/mako/ca.crt".into(),
-            ta_path: "/home/u/.cert/mako/ta.key".into(),
+            ca_path: "/home/u/.cert/sharkctl/ca.crt".into(),
+            ta_path: "/home/u/.cert/sharkctl/ta.key".into(),
             dns: None,
         }
     }
@@ -807,7 +823,7 @@ mod tests {
         );
         assert_eq!(
             <&str>::try_from(get(&s, "connection", "id")).unwrap(),
-            "mako-de-fra-udp"
+            "sharkctl-de-fra-udp"
         );
         assert_eq!(
             <&str>::try_from(get(&s, "vpn", "service-type")).unwrap(),
@@ -845,8 +861,8 @@ mod tests {
                 ("connection-type", "password"),
                 ("username", "svc-user"),
                 ("password-flags", "0"),
-                ("ca", "/home/u/.cert/mako/ca.crt"),
-                ("ta", "/home/u/.cert/mako/ta.key"),
+                ("ca", "/home/u/.cert/sharkctl/ca.crt"),
+                ("ta", "/home/u/.cert/sharkctl/ta.key"),
                 ("ta-dir", "1"),
                 ("cipher", "AES-256-CBC"),
                 (
@@ -1246,7 +1262,7 @@ mod tests {
         );
         assert_eq!(
             ConnectError::Cancelled { left_active: true }.to_string(),
-            "connect cancelled - not connected to the VPN - run mako disconnect"
+            "connect cancelled - not connected to the VPN - run sharkctl disconnect"
         );
     }
 }

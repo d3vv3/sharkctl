@@ -1,6 +1,6 @@
 use clap::Parser;
-use mako::backend::nm::ConnectError;
-use mako::cli::{Cli, run};
+use sharkctl::backend::nm::ConnectError;
+use sharkctl::cli::{Cli, run};
 
 /// 130 (the shell's code for SIGINT) for a cancelled connect, else 1.
 fn exit_code(e: &anyhow::Error) -> i32 {
@@ -11,12 +11,12 @@ fn exit_code(e: &anyhow::Error) -> i32 {
 }
 
 fn main() {
-    // Rust ignores SIGPIPE, which turns `mako locations | head` into a panic in println!
+    // Rust ignores SIGPIPE, which turns `sharkctl locations | head` into a panic in println!
     // SAFETY: called first thing in main, before any other thread exists.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     if let Err(e) = run(Cli::parse()) {
         let chain: Vec<String> = e.chain().map(|c| c.to_string()).collect();
-        eprintln!("mako: {}", chain.join(": "));
+        eprintln!("sharkctl: {}", chain.join(": "));
         std::process::exit(exit_code(&e));
     }
 }

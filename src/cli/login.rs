@@ -114,7 +114,7 @@ fn home_country_code(
     country_code_for(&clusters()?, name).context("unknown country")
 }
 
-/// Remembers the country we are in as the home country. Only meaningful while no mako
+/// Remembers the country we are in as the home country. Only meaningful while no sharkctl
 /// connection is up, since the VPN would report its own exit country. Best effort: any
 /// failure is skipped so it can never fail a login.
 fn remember_home_country(ctx: &mut Ctx) {

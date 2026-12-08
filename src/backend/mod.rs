@@ -92,7 +92,7 @@ mod tests {
     #[test]
     fn profile_debug_output_redacts_secrets() {
         let wg = WgProfile {
-            name: "mako-de-fra-wg".into(),
+            name: "sharkctl-de-fra-wg".into(),
             private_key: "wg-secret".into(),
             peer_public_key: "pub".into(),
             endpoint: "e".into(),
@@ -101,7 +101,7 @@ mod tests {
             mtu: 1350,
         };
         let ovpn = OvpnProfile {
-            name: "mako-de-fra-udp".into(),
+            name: "sharkctl-de-fra-udp".into(),
             remote: "de-fra.prod.surfshark.com:1194".into(),
             tcp: false,
             username: "svc-user".into(),

@@ -96,7 +96,7 @@ pub fn profile(c: &Cluster, key: &WgKey, cfg: &Config, cleanweb: bool) -> WgProf
         DNS
     };
     WgProfile {
-        name: format!("mako-{}-wg", short_name(c)),
+        name: format!("sharkctl-{}-wg", short_name(c)),
         private_key: key.private_key.clone(),
         peer_public_key: c.pub_key.clone().unwrap_or_default(),
         endpoint: format!("{}:51820", c.connection_name),
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn profile_uses_spec_values() {
         let p = profile(&cluster(), &key(), &Config::default(), false);
-        assert_eq!(p.name, "mako-de-fra-wg");
+        assert_eq!(p.name, "sharkctl-de-fra-wg");
         assert_eq!(p.private_key, "privkey=");
         assert_eq!(p.peer_public_key, "serverpub=");
         assert_eq!(p.endpoint, "de-fra.prod.surfshark.com:51820");

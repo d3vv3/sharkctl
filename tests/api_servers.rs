@@ -1,11 +1,11 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mako::{
+use mockito::{Mock, Server, ServerGuard};
+use sharkctl::{
     api::{Api, ApiError},
     servers::load_clusters,
     store::{Paths, Tokens},
 };
-use mockito::{Mock, Server, ServerGuard};
 
 const CLUSTERS: &str = include_str!("fixtures/clusters.json");
 
@@ -71,7 +71,7 @@ fn api_ip_info_sends_bearer_and_parses() {
 
 #[test]
 fn ip_info_parses_recorded_response() {
-    let info: mako::servers::IpInfo =
+    let info: sharkctl::servers::IpInfo =
         serde_json::from_str(include_str!("fixtures/server_user.json")).unwrap();
     assert_eq!(info.country_code.as_deref(), Some("de"));
     assert_eq!(info.country.as_deref(), Some("Germany"));
@@ -83,7 +83,7 @@ fn ip_info_parses_recorded_response() {
 fn ip_info_country_code_of_wrong_type_is_none() {
     for bad in ["5", "null", "true", "[]", r#"{"a":1}"#] {
         let json = format!(r#"{{"ip":"1.2.3.4","countryCode":{bad},"country":"Germany"}}"#);
-        let info: mako::servers::IpInfo = serde_json::from_str(&json).unwrap();
+        let info: sharkctl::servers::IpInfo = serde_json::from_str(&json).unwrap();
         assert_eq!(info.country_code, None, "{bad}");
         assert_eq!(info.country.as_deref(), Some("Germany"));
     }

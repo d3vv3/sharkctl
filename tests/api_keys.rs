@@ -3,13 +3,13 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use mako::{
+use mockito::{Matcher, Mock, Server, ServerGuard};
+use serde_json::json;
+use sharkctl::{
     api::{Api, ApiError, account::KeyStatus},
     store::{Session, Tokens, WgKey},
     wireguard::{ensure_key, generate_key},
 };
-use mockito::{Matcher, Mock, Server, ServerGuard};
-use serde_json::json;
 
 const REGISTER: &str = "/v1/account/users/public-keys";
 const VALIDATE: &str = "/v1/account/users/public-keys/validate";

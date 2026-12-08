@@ -113,7 +113,7 @@ pub fn poll_until(
         }
         let now = Instant::now();
         if now >= deadline {
-            bail!("login code expired - run mako login --code again");
+            bail!("login code expired - run sharkctl login --code again");
         }
         std::thread::sleep(interval.min(deadline - now));
     }

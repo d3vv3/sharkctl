@@ -17,7 +17,7 @@ pub fn run(ctx: &mut Ctx, as_json: bool) -> anyhow::Result<()> {
     } else if Session::v1_secrets_pending(&ctx.paths)? {
         // ip_info may renew the tokens, and the renewed ones could not be saved yet
         eprintln!(
-            "warning: secrets not moved to the keyring yet - run mako whoami once; skipping IP check"
+            "warning: secrets not moved to the keyring yet - run sharkctl whoami once; skipping IP check"
         );
         None
     } else {
@@ -51,7 +51,7 @@ pub fn run(ctx: &mut Ctx, as_json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Protocol from the `-wg`, `-udp` or `-tcp` suffix of a mako connection name.
+/// Protocol from the `-wg`, `-udp` or `-tcp` suffix of a sharkctl connection name.
 pub fn protocol_of(name: &str) -> Option<Protocol> {
     [
         Protocol::WireGuard,
@@ -161,10 +161,16 @@ mod tests {
 
     #[test]
     fn protocol_comes_from_name_suffix() {
-        assert_eq!(protocol_of("mako-de-fra-wg"), Some(Protocol::WireGuard));
-        assert_eq!(protocol_of("mako-de-fra-udp"), Some(Protocol::OpenVpnUdp));
-        assert_eq!(protocol_of("mako-de-fra-tcp"), Some(Protocol::OpenVpnTcp));
-        assert_eq!(protocol_of("mako-de-fra"), None);
+        assert_eq!(protocol_of("sharkctl-de-fra-wg"), Some(Protocol::WireGuard));
+        assert_eq!(
+            protocol_of("sharkctl-de-fra-udp"),
+            Some(Protocol::OpenVpnUdp)
+        );
+        assert_eq!(
+            protocol_of("sharkctl-de-fra-tcp"),
+            Some(Protocol::OpenVpnTcp)
+        );
+        assert_eq!(protocol_of("sharkctl-de-fra"), None);
     }
 
     #[test]
@@ -182,20 +188,20 @@ mod tests {
 
     #[test]
     fn status_shows_connection_duration_and_ip() {
-        let a = active("mako-de-fra-wg", true);
+        let a = active("sharkctl-de-fra-wg", true);
         let text = render_status(Some(&a), Some(1000), Some(&ip()), 1125);
         assert_eq!(
             text,
-            "connected to mako-de-fra-wg (wireguard) for 2m 5s\n\
+            "connected to sharkctl-de-fra-wg (wireguard) for 2m 5s\n\
              IP 1.2.3.4 (Frankfurt, Germany) secured: yes\n"
         );
     }
 
     #[test]
     fn status_omits_duration_when_unknown() {
-        let a = active("mako-de-fra-udp", true);
+        let a = active("sharkctl-de-fra-udp", true);
         let text = render_status(Some(&a), None, None, 1125);
-        assert_eq!(text, "connected to mako-de-fra-udp (openvpn-udp)\n");
+        assert_eq!(text, "connected to sharkctl-de-fra-udp (openvpn-udp)\n");
     }
 
     #[test]
@@ -209,16 +215,16 @@ mod tests {
 
     #[test]
     fn status_marks_connecting() {
-        let a = active("mako-de-fra-wg", false);
+        let a = active("sharkctl-de-fra-wg", false);
         let text = render_status(Some(&a), None, None, 10);
-        assert_eq!(text, "connecting to mako-de-fra-wg (wireguard)\n");
+        assert_eq!(text, "connecting to sharkctl-de-fra-wg (wireguard)\n");
     }
 
     #[test]
     fn json_has_connection_and_ip() {
-        let a = active("mako-de-fra-wg", true);
+        let a = active("sharkctl-de-fra-wg", true);
         let v = status_json(Some(&a), Some(1000), Some(&ip()));
-        assert_eq!(v["connection"]["name"], "mako-de-fra-wg");
+        assert_eq!(v["connection"]["name"], "sharkctl-de-fra-wg");
         assert_eq!(v["connection"]["protocol"], "wireguard");
         assert_eq!(v["connection"]["since"], 1000);
         assert_eq!(v["ip"]["ip"], "1.2.3.4");

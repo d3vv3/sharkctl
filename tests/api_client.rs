@@ -1,9 +1,9 @@
-use mako::{
+use mockito::{Matcher, Server};
+use serde_json::{Value, json};
+use sharkctl::{
     api::{Api, ApiError, update_session},
     store::{ServiceCredentials, Session, Tokens, WgKey},
 };
-use mockito::{Matcher, Server};
-use serde_json::{Value, json};
 
 fn tokens(token: &str, renew: &str) -> Tokens {
     Tokens {
@@ -75,7 +75,7 @@ fn renew_rejected_clears_tokens_keeps_rest() {
     let mut api = Api::new(&server.url(), Some(tokens("old", "old-renew"))).unwrap();
     let err = api.get::<Value>(ME, true).unwrap_err();
     assert!(matches!(err, ApiError::SessionExpired), "{err:?}");
-    assert_eq!(err.to_string(), "session expired - run mako login");
+    assert_eq!(err.to_string(), "session expired - run sharkctl login");
 
     let wg_key = WgKey {
         private_key: "priv".into(),
@@ -111,7 +111,7 @@ fn auth_request_without_tokens_is_not_logged_in() {
     let mut api = Api::new(&server.url(), None).unwrap();
     let err = api.get::<Value>(ME, true).unwrap_err();
     assert!(matches!(err, ApiError::NotLoggedIn), "{err:?}");
-    assert_eq!(err.to_string(), "not logged in - run mako login");
+    assert_eq!(err.to_string(), "not logged in - run sharkctl login");
     m.assert();
 }
 

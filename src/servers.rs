@@ -13,7 +13,7 @@ use crate::{
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ResolveError {
-    #[error("no server matches \"{0}\" - see mako locations")]
+    #[error("no server matches \"{0}\" - see sharkctl locations")]
     NotFound(String),
     #[error("\"{0}\" has no servers supporting {1} - try another protocol")]
     NoneForProtocol(String, Protocol),
@@ -398,7 +398,7 @@ mod tests {
         assert_eq!(err, ResolveError::NotFound("atlantis".into()));
         assert_eq!(
             err.to_string(),
-            "no server matches \"atlantis\" - see mako locations"
+            "no server matches \"atlantis\" - see sharkctl locations"
         );
     }
 
