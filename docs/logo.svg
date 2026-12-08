@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img" aria-label="sharkctl logo">
   <title>sharkctl</title>
   <rect x="16" y="16" width="208" height="208" rx="28" fill="#000"/>
-  <path fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round" d="M178 164 C172 124 150 90 114 66 C100 57 86 58 86 70 C86 77 89 83 92 90 L96 100 L110 106 L98 113 L101 124 L113 130 L100 136 C96 150 86 158 64 164 Z"/>
-  <rect x="44" y="188" width="44" height="12" rx="2" fill="#bdbdbd"/>
+  <path fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round" d="M178 164 C172 124 150 90 114 66 C100 57 86 58 86 70 C86 77 89 83 92 90 L96 100 L110 106 L98 113 L101 124 L113 130 L100 136 C94 145 87 155 78 164 Z"/>
+  <rect x="44" y="188" width="72" height="12" rx="2" fill="#bdbdbd"/>
 </svg>
