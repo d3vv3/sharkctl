@@ -9,9 +9,19 @@ use reqwest::{
     blocking::Client,
     header::{AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT},
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 use crate::store::{Session, Tokens};
+
+/// Fields of the wrong type become `None` instead of failing the parse.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    Ok(Option::<Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {

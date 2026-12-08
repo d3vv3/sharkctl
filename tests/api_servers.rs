@@ -73,10 +73,20 @@ fn api_ip_info_sends_bearer_and_parses() {
 fn ip_info_parses_recorded_response() {
     let info: mako::servers::IpInfo =
         serde_json::from_str(include_str!("fixtures/server_user.json")).unwrap();
-    assert_eq!(info.country_code.as_deref(), Some("ES"));
-    assert_eq!(info.country.as_deref(), Some("Spain"));
-    assert_eq!(info.city.as_deref(), Some("Madrid"));
+    assert_eq!(info.country_code.as_deref(), Some("de"));
+    assert_eq!(info.country.as_deref(), Some("Germany"));
+    assert_eq!(info.city.as_deref(), Some("Examplestadt"));
     assert_eq!(info.secured, Some(false));
+}
+
+#[test]
+fn ip_info_country_code_of_wrong_type_is_none() {
+    for bad in ["5", "null", "true", "[]", r#"{"a":1}"#] {
+        let json = format!(r#"{{"ip":"1.2.3.4","countryCode":{bad},"country":"Germany"}}"#);
+        let info: mako::servers::IpInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(info.country_code, None, "{bad}");
+        assert_eq!(info.country.as_deref(), Some("Germany"));
+    }
 }
 
 #[test]

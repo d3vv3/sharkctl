@@ -1,6 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{Api, ApiError};
+use super::{Api, ApiError, lenient};
 
 /// A JSON `null` counts as a missing field.
 fn null_to_default<'de, D, T>(d: D) -> Result<T, D::Error>
@@ -40,6 +40,7 @@ pub struct Cluster {
 pub struct IpInfo {
     pub ip: String,
     pub isp: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
     pub country_code: Option<String>,
     pub country: Option<String>,
     pub city: Option<String>,

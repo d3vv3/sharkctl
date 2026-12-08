@@ -1,6 +1,6 @@
 {
   "userServices": [],
-  "daysAfterSignup": 11,
+  "daysAfterSignup": 1,
   "admin": false,
   "email": "user@example.com",
   "serviceCredentials": {
@@ -9,17 +9,17 @@
   },
   "twoFactorAuth": {
     "seedStats": {
-      "total": 10,
-      "enabled": 10
+      "total": 0,
+      "enabled": 0
     },
     "type": "REDACTED",
     "active": true,
-    "createdAt": "REDACTED",
-    "updatedAt": "REDACTED"
+    "createdAt": "2000-01-01T00:00:00+00:00",
+    "updatedAt": "2000-01-01T00:00:00+00:00"
   },
   "roles": [],
   "availableRoles": [],
-  "passwordUpdatedAt": "REDACTED",
+  "passwordUpdatedAt": "2000-01-01T00:00:00+00:00",
   "allowPromotion": true,
   "language": "REDACTED",
   "billingInfo": null,

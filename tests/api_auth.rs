@@ -560,3 +560,38 @@ fn expiry_deadline_falls_back_to_expires_at_then_five_minutes() {
         assert!(left > Duration::from_secs(295) && left <= Duration::from_secs(300));
     }
 }
+
+#[test]
+fn expires_after_parses_leniently() {
+    for (raw, want) in [
+        ("300", Some(300)),
+        ("300.0", Some(300)),
+        ("300.9", Some(300)),
+        (r#""300""#, Some(300)),
+        (r#"" 300.5 ""#, Some(300)),
+        ("0", Some(0)),
+        ("-5", None),
+        ("-0.5", None),
+        (r#""-5""#, None),
+        (r#""soon""#, None),
+        (r#""NaN""#, None),
+        (r#""inf""#, None),
+        (r#""""#, None),
+        ("null", None),
+        ("true", None),
+        ("[]", None),
+        (r#"{"a":1}"#, None),
+    ] {
+        let json = format!(r#"{{"code":"1","hash":"h","expiresAfter":{raw}}}"#);
+        let code: LoginCode = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{raw}: {e}"));
+        assert_eq!(code.expires_after, want, "{raw}");
+    }
+}
+
+#[test]
+fn expiry_deadline_survives_huge_expires_after() {
+    let mut code = login_code();
+    code.expires_after = Some(u64::MAX);
+    let left = secs_left(&code);
+    assert!(left > Duration::from_secs(295) && left <= Duration::from_secs(300));
+}

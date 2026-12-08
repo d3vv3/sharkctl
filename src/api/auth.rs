@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::bail;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use super::{Api, ApiError};
@@ -21,8 +21,19 @@ pub struct LoginCode {
     pub code: String,
     pub hash: String,
     /// Seconds until the code expires; what the API sends.
+    #[serde(default, deserialize_with = "seconds")]
     pub expires_after: Option<u64>,
     pub expires_at: Option<String>,
+}
+
+/// A non-negative number or numeric string, fractions cut off; anything else is `None`.
+fn seconds<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let n = match Option::<Value>::deserialize(d)? {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    Ok(n.filter(|n| n.is_finite() && *n >= 0.0).map(|n| n as u64))
 }
 
 impl Api {
@@ -117,5 +128,7 @@ pub fn expiry_deadline(code: &LoginCode) -> Instant {
             .and_then(parse_rfc3339)
             .map_or(300, |t| (t - now).max(0) as u64)
     });
-    Instant::now() + Duration::from_secs(left)
+    Instant::now()
+        .checked_add(Duration::from_secs(left))
+        .unwrap_or_else(|| Instant::now() + Duration::from_secs(300))
 }

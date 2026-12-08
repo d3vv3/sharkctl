@@ -1,12 +1,12 @@
 {
   "ip": "203.0.113.7",
   "isp": "Example ISP",
-  "countryCode": "ES",
-  "country": "Spain",
-  "region": "Madrid",
+  "countryCode": "de",
+  "country": "Germany",
+  "region": "Examplestadt",
   "currency": "EUR",
-  "city": "Madrid",
-  "zipCode": "28001",
+  "city": "Examplestadt",
+  "zipCode": "00000",
   "secured": false,
   "torrent": false,
   "restricted": false
